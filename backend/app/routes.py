@@ -1,0 +1,168 @@
+"""HTTP API (SRS 5.2)."""
+import logging
+import re
+from typing import Optional
+
+from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from pydantic import BaseModel, Field
+
+from . import rag, vectorstore
+from .config import settings
+from .embeddings import EmbeddingError, collection_name
+from .ingestion import ingest_document
+from .llm import LLMError
+from .storage import READY, DocumentStore
+
+log = logging.getLogger("rag.api")
+router = APIRouter(prefix="/api")
+
+store: DocumentStore = None  # set by main.py at startup
+
+
+def init_store() -> DocumentStore:
+    global store
+    settings.ensure_dirs()
+    store = DocumentStore(settings.registry_path)
+    return store
+
+
+# ------------------------------------------------------------------ system
+@router.get("/health")
+def health():
+    return {
+        "status": "ok",
+        "llm_configured": settings.llm_configured,
+        "version": "1.0.0",
+    }
+
+
+@router.get("/settings")
+def get_settings():
+    """Read-only view of server configuration. Secrets are never returned."""
+    return {
+        "llm_provider": "Google Gemini" if settings.LLM_PROVIDER == "gemini" else "Anthropic Claude",
+        "llm_model": settings.llm_model,
+        "llm_configured": settings.llm_configured,
+        "embedding_provider": settings.EMBEDDING_PROVIDER,
+        "chunk_size": settings.CHUNK_SIZE,
+        "chunk_overlap": settings.CHUNK_OVERLAP,
+        "top_k": settings.TOP_K,
+        "max_upload_mb": settings.MAX_UPLOAD_MB,
+    }
+
+
+# --------------------------------------------------------------- documents
+def _public(doc: dict) -> dict:
+    return {k: v for k, v in doc.items() if k not in ("collection",)}
+
+
+@router.post("/documents", status_code=202)
+async def upload_document(background: BackgroundTasks, file: UploadFile = File(...)):
+    display_name = re.sub(r"[\x00-\x1f]", "", (file.filename or "document.pdf"))[:200]
+    if not display_name.lower().endswith(".pdf"):
+        raise HTTPException(400, "Only PDF files are supported. Please choose a file ending in .pdf.")
+
+    head = await file.read(5)
+    if head != b"%PDF-":
+        raise HTTPException(400, "This file is not a valid PDF.")
+
+    # Create the record first so we have a safe internal id for the filename.
+    doc = store.create(display_name, 0, settings.EMBEDDING_PROVIDER, collection_name())
+    path = store.pdf_path(doc["id"])
+    size = len(head)
+    try:
+        with open(path, "wb") as out:
+            out.write(head)
+            while True:
+                part = await file.read(1024 * 1024)
+                if not part:
+                    break
+                size += len(part)
+                if size > settings.max_upload_bytes:
+                    raise HTTPException(
+                        413, f"This file is too large. The limit is {settings.MAX_UPLOAD_MB} MB."
+                    )
+                out.write(part)
+    except HTTPException:
+        path.unlink(missing_ok=True)
+        store.delete(doc["id"])
+        raise
+    except OSError:
+        path.unlink(missing_ok=True)
+        store.delete(doc["id"])
+        raise HTTPException(500, "The file could not be saved on the server.")
+
+    doc = store.update(doc["id"], size=size)
+    background.add_task(ingest_document, store, doc["id"])
+    return _public(doc)
+
+
+@router.get("/documents")
+def list_documents():
+    return [_public(d) for d in store.list()]
+
+
+@router.get("/documents/{doc_id}")
+def get_document(doc_id: str):
+    doc = store.get(doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    return _public(doc)
+
+
+@router.delete("/documents/{doc_id}")
+def delete_document(doc_id: str):
+    doc = store.get(doc_id)
+    if not doc:
+        raise HTTPException(404, "Document not found.")
+    try:
+        vectorstore.delete_document(doc["collection"], doc_id)
+    except Exception:
+        log.exception("Failed to delete vectors for %s", doc_id)
+        raise HTTPException(500, "The document's search index could not be removed. Please try again.")
+    store.pdf_path(doc_id).unlink(missing_ok=True)
+    store.delete(doc_id)
+    return {"deleted": doc_id}
+
+
+# -------------------------------------------------------------------- chat
+class ChatRequest(BaseModel):
+    document_id: str
+    question: str = Field(min_length=1, max_length=2000)
+    session_id: Optional[str] = Field(default=None, max_length=100)
+    top_k: Optional[int] = Field(default=None, ge=1, le=20)
+
+
+@router.post("/chat")
+def chat(req: ChatRequest):
+    question = req.question.strip()
+    if not question:
+        raise HTTPException(400, "Please type a question.")
+    doc = store.get(req.document_id)
+    if not doc:
+        raise HTTPException(404, "That document no longer exists. Please select another one.")
+    if doc["status"] != READY:
+        raise HTTPException(
+            409, f"This document is not ready yet (status: {doc['status']}). Please wait or re-upload it."
+        )
+    if doc["embedding_provider"] != settings.EMBEDDING_PROVIDER:
+        raise HTTPException(
+            409,
+            "This document was indexed with a different embedding provider. "
+            "Remove it and upload it again.",
+        )
+    try:
+        return rag.answer_question(store, req.document_id, question, req.session_id, req.top_k)
+    except LLMError as exc:
+        raise HTTPException(exc.status_code, exc.message)
+    except EmbeddingError as exc:
+        raise HTTPException(502, str(exc))
+    except Exception:
+        log.exception("Retrieval failure")
+        raise HTTPException(500, "Searching the document failed. Please try again.")
+
+
+@router.delete("/chat/session/{session_id}")
+def clear_session(session_id: str):
+    rag.clear_session(session_id)
+    return {"cleared": session_id}
