@@ -90,3 +90,25 @@ No authentication, ownership, or cross-device synchronization changes were made.
 ## Status
 
 The implemented reliability changes pass the listed automated and isolated ingestion checks and are ready for local testing. Cross-device synchronization and definitive attribution of the historical upload incident remain open.
+
+## GitHub publication
+
+- Repository: https://github.com/RamadanHante/rag-pdf-chatbot
+- Branch: `main`
+- Reliability implementation commit: `8ba6a0d6847651330029e4d33b55328dd7c725a1`
+- The remote `origin/main` was verified to match this commit immediately after push.
+- Files in the reliability implementation commit:
+  - `README.md`
+  - `RELIABILITY_FIXES_REPORT.md`
+  - `backend/app/ingestion.py`
+  - `backend/app/llm.py`
+  - `backend/app/rag.py`
+  - `backend/app/routes.py`
+  - `backend/app/storage.py`
+  - `backend/tests/test_core.py`
+  - `frontend/src/App.jsx`
+  - `frontend/src/api.js`
+  - `frontend/src/pages/ChatPage.jsx`
+- Final pre-push checks: **34 backend tests passed**, backend compilation passed, frontend production build passed, and `git diff --check` passed.
+- Secret review found no credentials in the staged additions. `.env`, `backend/data`, and the backup folder were not included.
+- No Guest Mode, Optional Accounts, cross-device ownership, or Render deployment was added.
