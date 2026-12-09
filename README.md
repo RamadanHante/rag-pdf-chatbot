@@ -115,3 +115,5 @@ Health: /api/health
 Configure `GEMINI_API_KEY` in the Render dashboard. `LLM_PROVIDER=gemini` and `EMBEDDING_PROVIDER=local` are suitable defaults. For Claude, set `LLM_PROVIDER=claude` and `ANTHROPIC_API_KEY` instead.
 
 The ordinary Render free filesystem is ephemeral. Uploaded PDFs, ChromaDB vectors, and chat-history JSON may disappear when the service restarts or redeploys. Use a Render disk or external persistent storage before relying on uploaded data in production.
+
+Live Render URL: pending Render account authentication and service deployment.

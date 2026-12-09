@@ -2,7 +2,7 @@
 
 ## Status
 
-GitHub and Render publication are being prepared. This report records actual commands and verification only.
+GitHub publication is complete. Render deployment awaits account authentication and repository authorization.
 
 ## Repository
 
@@ -17,12 +17,17 @@ Remote inspection found existing `main` commit `9f807866733282d52d8231e391addb69
 - Local publication snapshot: `316caa9`
 - Merge commit: `76ab22e`
 - Target branch: `main`
-- Pushed commit: `41cff85`
-- Push status: pushed successfully to `origin/main`
+- Pushed commits: `41cff85`, then `863d5d4`
+- Push status: successfully pushed to `origin/main`
+- Final remote `main`: `863d5d4e7b79a9579f96ef2311cd180631457daa`
 
 ## Deployment
 
-Pending: Render service creation or deployment authorization. A `render.yaml` blueprint is included for a single FastAPI/Vite service.
+A `render.yaml` blueprint is included for a single FastAPI/Vite service, but live deployment was not completed. The shared browser reached `https://dashboard.render.com/login-next` and requires Render account authentication. Deployment therefore requires the account holder to sign in and authorize the GitHub repository connection.
+
+- Live frontend URL: pending
+- Backend health URL: pending
+- Render service: not created/deployed
 
 ## Verification Before Push
 
