@@ -1,11 +1,11 @@
 # RAG PDF Chatbot (SRS v1.1 MVP)
 
-Upload a text-based PDF, ask questions, get answers from Claude grounded in the document, with page references.
+Upload a text-based PDF, ask questions, and get answers grounded in its contents with page references.
 
 - **Frontend:** React + Vite, Classic Sidebar layout (Chat / Documents / Settings / About)
 - **Backend:** Python FastAPI
 - **Vector store:** ChromaDB (persistent, on disk)
-- **Answers:** Anthropic Claude (key stays on the server)
+- **Answers:** Google Gemini by default; Anthropic Claude is also supported (keys stay on the server)
 - **Embeddings:** local model by default (free, no key); Voyage AI optional
 
 ## 1. Backend
@@ -15,10 +15,13 @@ Requires Python 3.10+.
 ```bash
 cd backend
 python -m venv .venv
-# Windows:  .venv\Scripts\activate        Mac/Linux:  source .venv/bin/activate
+# PowerShell: .\.venv\Scripts\Activate.ps1
+# cmd.exe:    .venv\Scripts\activate.bat
+# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env        # Windows: copy .env.example .env
-# edit .env and set ANTHROPIC_API_KEY=...
+# PowerShell: Copy-Item .env.example .env
+# macOS/Linux: cp .env.example .env
+# Edit .env and set GEMINI_API_KEY=...
 uvicorn app.main:app --reload --port 8000
 ```
 
@@ -47,11 +50,11 @@ Chat conversations are stored persistently on the backend in `backend/data/chat_
 - Session mappings for deleted or unknown documents are treated as stale and replaced safely.
 - The backend sends at most the six most recent history messages (three question/answer pairs) to Gemini or Claude for follow-up context.
 
-Chat history stores ordered user messages, assistant messages, and assistant source references. Atomic temporary-file replacement and a server-side lock protect JSON writes. Failed LLM calls do not save partial user/assistant records.
+Chat history stores ordered user messages, assistant messages, and assistant source references. Atomic temporary-file replacement and a server-side lock protect JSON writes. Failed LLM calls do not save partial user/assistant records. Transient Gemini network, timeout, rate-limit, and server errors are retried a bounded number of times; invalid requests and authentication errors are not retried.
 
 ### Chat API
 
-- `POST /api/chat` — asks a document-scoped question. Optional `session_id` preserves conversation context; an omitted or unknown session receives a generated session ID.
+- `POST /api/chat` — asks a document-scoped question. Optional `session_id` preserves conversation context; an omitted or unknown session receives a generated session ID. Optional `request_id` makes retries of the same question idempotent.
 - `GET /api/chat/session/{session_id}?document_id=...` — retrieves a document-specific conversation.
 - `DELETE /api/chat/session/{session_id}` — clears one persisted conversation.
 - `DELETE /api/documents/{doc_id}` — deletes document data and all conversations associated with that document.
@@ -66,8 +69,11 @@ Chat history stores ordered user messages, assistant messages, and assistant sou
 
 | Variable | Purpose |
 |---|---|
-| `ANTHROPIC_API_KEY` | Your Anthropic API key (required) |
-| `CLAUDE_MODEL` | Claude model ID, changeable without touching code |
+| `LLM_PROVIDER` | `gemini` (default) or `claude` |
+| `GEMINI_API_KEY` | Google AI Studio API key when using Gemini |
+| `GEMINI_MODEL` | Gemini model ID |
+| `ANTHROPIC_API_KEY` | Anthropic API key when using Claude |
+| `CLAUDE_MODEL` | Claude model ID |
 | `EMBEDDING_PROVIDER` | `local` (default) or `voyage` |
 | `VOYAGE_API_KEY` / `VOYAGE_MODEL` | Only if using `voyage` |
 | `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K` | RAG tuning |
@@ -88,7 +94,7 @@ backend/app/
   routes.py        REST endpoints (SRS 5.2)
   ingestion.py     extract -> chunk -> embed -> store
   pdf_processing.py, chunking.py, embeddings.py, vectorstore.py
-  rag.py           retrieval + sessions     llm.py   Claude integration
+  rag.py           retrieval + sessions     llm.py   Gemini/Claude integrations
   storage.py       document registry (JSON)  config.py  env settings
 backend/tests/     unit tests (python -m unittest discover -s tests)
 frontend/src/      App.jsx, api.js, pages/, components/

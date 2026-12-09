@@ -1,5 +1,6 @@
-"""Claude integration via the Anthropic Messages API. The key never leaves the server."""
+"""Gemini and Claude integrations. Provider keys are only used on the server."""
 import logging
+import time
 from typing import List, Optional
 
 import anthropic
@@ -95,6 +96,22 @@ def _generate_claude(question: str, chunks: List[dict], history: List[dict]) -> 
 
 # ---------------------------------------------------------------- Gemini
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+_GEMINI_MAX_ATTEMPTS = 3
+_GEMINI_RETRY_BASE_SECONDS = 0.5
+_GEMINI_RETRY_MAX_SECONDS = 4
+
+
+def _gemini_retry_delay(attempt: int, response: Optional[httpx.Response] = None) -> float:
+    retry_after = response.headers.get("Retry-After") if response is not None else None
+    try:
+        if retry_after is not None:
+            return min(max(float(retry_after), 0), _GEMINI_RETRY_MAX_SECONDS)
+    except ValueError:
+        pass
+    return min(
+        _GEMINI_RETRY_BASE_SECONDS * (2**attempt),
+        _GEMINI_RETRY_MAX_SECONDS,
+    )
 
 
 def _generate_gemini(question: str, chunks: List[dict], history: List[dict]) -> str:
@@ -112,32 +129,69 @@ def _generate_gemini(question: str, chunks: List[dict], history: List[dict]) -> 
         "contents": contents,
         "generationConfig": {"maxOutputTokens": settings.LLM_MAX_TOKENS, "temperature": 0.2},
     }
-    try:
-        resp = httpx.post(
-            _GEMINI_URL.format(model=settings.GEMINI_MODEL),
-            headers={"x-goog-api-key": settings.GEMINI_API_KEY},
-            json=body,
-            timeout=settings.LLM_TIMEOUT_SECONDS,
+    retryable_statuses = {408, 429, 500, 502, 503, 504}
+    resp = None
+    last_network_error = None
+    for attempt in range(_GEMINI_MAX_ATTEMPTS):
+        try:
+            resp = httpx.post(
+                _GEMINI_URL.format(model=settings.GEMINI_MODEL),
+                headers={"x-goog-api-key": settings.GEMINI_API_KEY},
+                json=body,
+                timeout=settings.LLM_TIMEOUT_SECONDS,
+            )
+            last_network_error = None
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            last_network_error = exc
+            if attempt + 1 == _GEMINI_MAX_ATTEMPTS:
+                break
+            log.warning("Transient Gemini network failure; retrying attempt %s", attempt + 2)
+            time.sleep(_gemini_retry_delay(attempt))
+            continue
+
+        if resp.status_code not in retryable_statuses or attempt + 1 == _GEMINI_MAX_ATTEMPTS:
+            break
+        log.warning(
+            "Transient Gemini response HTTP %s; retrying attempt %s",
+            resp.status_code,
+            attempt + 2,
         )
-    except httpx.TimeoutException:
-        raise LLMError("Gemini took too long to respond. Please try again.", 504)
-    except httpx.HTTPError:
-        raise LLMError("Could not reach the Gemini service. Check the server's internet connection.", 502)
+        time.sleep(_gemini_retry_delay(attempt, resp))
+
+    if last_network_error is not None:
+        if isinstance(last_network_error, httpx.TimeoutException):
+            raise LLMError("Gemini timed out after automatic retries. Please try again.", 504)
+        raise LLMError(
+            "Could not reach Gemini after automatic retries. Check the server's internet connection.",
+            502,
+        )
+
+    if resp is None:
+        raise LLMError("Could not reach Gemini after automatic retries. Please try again.", 502)
 
     if resp.status_code != 200:
-        log.warning("Gemini API error %s: %s", resp.status_code, resp.text[:300])
+        log.warning("Gemini API error after retries: HTTP %s", resp.status_code)
         code = resp.status_code
-        if code in (400, 401, 403):
+        if code == 400:
+            raise LLMError("Gemini rejected the request. Please rephrase the question and try again.", 400)
+        if code == 401:
             raise LLMError("The Gemini API key was rejected. Check GEMINI_API_KEY on the server.", 502)
+        if code == 403:
+            raise LLMError("The Gemini API key or project is not permitted to use this service.", 502)
         if code == 404:
             raise LLMError(
                 f"The Gemini model '{settings.GEMINI_MODEL}' was not found. Check GEMINI_MODEL on the server.", 502
             )
         if code == 429:
             raise LLMError(
-                "The free Gemini limit was reached. Wait a minute and try again.", 429
+                "Gemini is rate-limiting requests or the configured quota is exhausted. Please wait and try again.",
+                429,
             )
-        raise LLMError("The Gemini service returned an error. Please try again.", 502)
+        if code == 408:
+            raise LLMError("Gemini timed out after automatic retries. Please try again.", 504)
+        raise LLMError(
+            f"Gemini returned HTTP {code} after automatic retries. Please try again later.", 502
+        )
 
     try:
         data = resp.json()

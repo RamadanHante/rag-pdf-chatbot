@@ -57,6 +57,7 @@ export default function App() {
   sessionRef.current = sessionId;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const chatRequestsRef = useRef(new Set());
   const historyRequestRef = useRef(0);
   const historyLoadKeyRef = useRef("");
 
@@ -254,11 +255,15 @@ export default function App() {
   // ---- chat (FR-08, FR-14, FR-15) ----
   const [sending, setSending] = useState(false);
   const ask = useCallback(
-    async (question, isRetry = false) => {
+    async (question, isRetry = false, retryRequestId = null) => {
       if (!activeDoc || activeDoc.status !== "ready" || sending) return;
       const docId = activeDoc.id;
       const requestSessionId = sessionRef.current;
-      const requestId = ++historyRequestRef.current;
+      const requestKey = `${docId}:${requestSessionId}`;
+      if (chatRequestsRef.current.has(requestKey)) return;
+      chatRequestsRef.current.add(requestKey);
+      const requestId = retryRequestId || newSessionId();
+      const historyRequestId = ++historyRequestRef.current;
       setHistoryLoading(false);
       setSending(true);
       setMessages((m) => {
@@ -274,23 +279,28 @@ export default function App() {
           document_id: docId,
           question,
           session_id: requestSessionId,
+          request_id: requestId,
           top_k: topK || undefined,
         });
         if (
-          requestId !== historyRequestRef.current ||
+          historyRequestId !== historyRequestRef.current ||
           activeIdRef.current !== docId ||
           sessionRef.current !== requestSessionId
         ) return;
         setMessages((m) => [...m, { role: "assistant", text: res.answer, sources: res.sources }]);
       } catch (err) {
         if (
-          requestId !== historyRequestRef.current ||
+          historyRequestId !== historyRequestRef.current ||
           activeIdRef.current !== docId ||
           sessionRef.current !== requestSessionId
         ) return;
-        setMessages((m) => [...m, { role: "error", text: err.message, retry: question }]);
+        setMessages((m) => [
+          ...m,
+          { role: "error", text: err.message, retry: question, requestId },
+        ]);
       } finally {
-        if (requestId === historyRequestRef.current) setSending(false);
+        chatRequestsRef.current.delete(requestKey);
+        if (historyRequestId === historyRequestRef.current) setSending(false);
       }
     },
     [activeDoc, sending, topK]

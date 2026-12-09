@@ -1,12 +1,19 @@
 """Dependency-light tests: python -m unittest discover -s tests (run from backend/)."""
+import asyncio
+import io
 import os
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 import json
 from unittest.mock import patch
 from fastapi import HTTPException
+import httpx
+from starlette.background import BackgroundTasks
+from starlette.datastructures import UploadFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -18,11 +25,15 @@ from app.storage import (  # noqa: E402
     DocumentStore,
     FAILED,
     PROCESSING,
+    RequestIdConflict,
     SessionCleared,
     SessionDocumentMismatch,
 )
 from app import rag, routes  # noqa: E402
+from app.config import settings  # noqa: E402
+from app.ingestion import ingest_document  # noqa: E402
 from app.llm import LLMError  # noqa: E402
+from app.pdf_processing import PdfProcessingError, extract_pages  # noqa: E402
 
 
 class ChunkingTests(unittest.TestCase):
@@ -66,6 +77,244 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(s2.get(d["id"])["status"], FAILED)
         s2.delete(d["id"])
         self.assertIsNone(s2.get(d["id"]))
+
+    def test_malformed_registry_fails_closed_without_overwriting_file(self):
+        path = Path(tempfile.mkdtemp()) / "docs.json"
+        path.write_text("{broken", encoding="utf-8")
+        with self.assertRaisesRegex(RuntimeError, "refusing to start"):
+            DocumentStore(path)
+        self.assertEqual(path.read_text(encoding="utf-8"), "{broken")
+
+    def test_failed_registry_writes_roll_back_memory(self):
+        path = Path(tempfile.mkdtemp()) / "docs.json"
+        store = DocumentStore(path)
+        with patch.object(store, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                store.create("book.pdf", 10, "local", "collection")
+        self.assertEqual(store.list(), [])
+
+        doc = store.create("book.pdf", 10, "local", "collection")
+        with patch.object(store, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                store.update(doc["id"], status="ready")
+        self.assertEqual(store.get(doc["id"])["status"], PROCESSING)
+        with patch.object(store, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                store.delete(doc["id"])
+        self.assertIsNotNone(store.get(doc["id"]))
+
+
+class GeminiRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.api_key = patch.object(settings, "GEMINI_API_KEY", "test-key")
+        self.api_key.start()
+        self.addCleanup(self.api_key.stop)
+
+    @staticmethod
+    def success_response():
+        return httpx.Response(
+            200,
+            json={"candidates": [{"content": {"parts": [{"text": "Answer"}]}}]},
+        )
+
+    def test_retries_transient_server_error_then_succeeds(self):
+        from app import llm
+
+        with (
+            patch("app.llm.httpx.post", side_effect=[httpx.Response(503), self.success_response()]) as post,
+            patch("app.llm.time.sleep") as sleep,
+        ):
+            answer = llm._generate_gemini("Question", [], [])
+        self.assertEqual(answer, "Answer")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(0.5)
+
+    def test_retries_rate_limit_and_respects_bounded_retry_after(self):
+        from app import llm
+
+        with (
+            patch(
+                "app.llm.httpx.post",
+                side_effect=[
+                    httpx.Response(429, headers={"Retry-After": "20"}),
+                    self.success_response(),
+                ],
+            ) as post,
+            patch("app.llm.time.sleep") as sleep,
+        ):
+            answer = llm._generate_gemini("Question", [], [])
+        self.assertEqual(answer, "Answer")
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(4)
+
+    def test_rate_limit_exhaustion_returns_specific_error(self):
+        from app import llm
+
+        with (
+            patch("app.llm.httpx.post", return_value=httpx.Response(429)) as post,
+            patch("app.llm.time.sleep"),
+        ):
+            with self.assertRaises(LLMError) as caught:
+                llm._generate_gemini("Question", [], [])
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(caught.exception.status_code, 429)
+        self.assertIn("quota", caught.exception.message)
+
+    def test_does_not_retry_permanent_invalid_request(self):
+        from app import llm
+
+        with (
+            patch("app.llm.httpx.post", return_value=httpx.Response(400)) as post,
+            patch("app.llm.time.sleep") as sleep,
+        ):
+            with self.assertRaises(LLMError) as caught:
+                llm._generate_gemini("Question", [], [])
+        self.assertEqual(caught.exception.status_code, 400)
+        self.assertIn("rejected the request", caught.exception.message)
+        post.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_retries_transient_connection_error_with_bounded_attempts(self):
+        from app import llm
+
+        with (
+            patch(
+                "app.llm.httpx.post",
+                side_effect=[httpx.ConnectError("offline"), httpx.ConnectError("offline"), httpx.ConnectError("offline")],
+            ) as post,
+            patch("app.llm.time.sleep"),
+        ):
+            with self.assertRaises(LLMError) as caught:
+                llm._generate_gemini("Question", [], [])
+        self.assertEqual(post.call_count, 3)
+        self.assertIn("after automatic retries", caught.exception.message)
+
+
+class UploadReliabilityTests(unittest.TestCase):
+    def setUp(self):
+        self.data_dir = Path(tempfile.mkdtemp())
+        self.data_patch = patch.object(settings, "DATA_DIR", self.data_dir)
+        self.data_patch.start()
+        self.addCleanup(self.data_patch.stop)
+        routes.init_store()
+
+    def test_interrupted_upload_rolls_back_record_and_partial_file(self):
+        class InterruptedUpload:
+            filename = "interrupted.pdf"
+
+            def __init__(self):
+                self.read_count = 0
+
+            async def read(self, _size):
+                self.read_count += 1
+                if self.read_count == 1:
+                    return b"%PDF-"
+                raise OSError("connection interrupted")
+
+        with self.assertRaises(HTTPException) as caught:
+            asyncio.run(routes.upload_document(BackgroundTasks(), InterruptedUpload()))
+        self.assertEqual(caught.exception.status_code, 500)
+        self.assertEqual(routes.store.list(), [])
+        self.assertEqual(list(settings.pdf_dir.iterdir()), [])
+
+    def test_malformed_pdf_is_rejected_by_parser(self):
+        path = settings.pdf_dir / "malformed.pdf"
+        path.write_bytes(b"%PDF-1.4\nnot a valid PDF")
+        with self.assertRaises(PdfProcessingError):
+            extract_pages(path)
+
+    def test_three_uploads_are_isolated_when_one_ingestion_fails(self):
+        payloads = [b"%PDF-1.4\nfirst", b"%PDF-1.4\nsecond", b"%PDF-1.4\nthird"]
+        backgrounds = [BackgroundTasks() for _ in payloads]
+
+        async def submit_uploads():
+            return await asyncio.gather(
+                *[
+                    routes.upload_document(
+                        backgrounds[index],
+                        UploadFile(filename=f"doc-{index}.pdf", file=io.BytesIO(payload)),
+                    )
+                    for index, payload in enumerate(payloads)
+                ]
+            )
+
+        documents = asyncio.run(submit_uploads())
+        self.assertEqual(len(routes.store.list()), 3)
+        self.assertTrue(all(routes.store.pdf_path(doc["id"]).is_file() for doc in documents))
+        successful_ids = {doc["id"] for doc in documents[:2]}
+
+        async def run_ingestion_tasks():
+            for background in backgrounds:
+                await background()
+
+        with (
+            patch(
+                "app.ingestion.extract_pages",
+                side_effect=[
+                    [(1, "First document text " * 10)],
+                    [(1, "Second document text " * 10)],
+                    PdfProcessingError("Malformed PDF."),
+                ],
+            ),
+            patch("app.ingestion.embed_documents", return_value=[[0.1]]),
+            patch("app.ingestion.vectorstore.add_chunks") as add_chunks,
+            patch("app.ingestion.vectorstore.delete_document"),
+        ):
+            asyncio.run(run_ingestion_tasks())
+
+        statuses = {doc["name"]: doc["status"] for doc in routes.store.list()}
+        self.assertEqual(statuses["doc-0.pdf"], "ready")
+        self.assertEqual(statuses["doc-1.pdf"], "ready")
+        self.assertEqual(statuses["doc-2.pdf"], FAILED)
+        self.assertEqual(add_chunks.call_count, 2)
+        self.assertTrue(all(routes.store.pdf_path(doc["id"]).is_file() for doc in documents))
+        self.assertTrue(
+            all(routes.store.get(doc_id)["status"] == "ready" for doc_id in successful_ids)
+        )
+
+    def test_ingestion_is_serialized_across_documents(self):
+        documents = []
+        for index in range(2):
+            doc = routes.store.create(f"doc-{index}.pdf", 10, "local", "collection")
+            routes.store.pdf_path(doc["id"]).write_bytes(b"%PDF-1.4")
+            documents.append(doc)
+
+        active = 0
+        max_active = 0
+        state_lock = threading.Lock()
+
+        def embed(_texts):
+            nonlocal active, max_active
+            with state_lock:
+                active += 1
+                max_active = max(max_active, active)
+            time.sleep(0.03)
+            with state_lock:
+                active -= 1
+            return [[0.1]]
+
+        with (
+            patch("app.ingestion.extract_pages", return_value=[(1, "Document content " * 10)]),
+            patch("app.ingestion.embed_documents", side_effect=embed),
+            patch("app.ingestion.vectorstore.add_chunks"),
+        ):
+            workers = [
+                threading.Thread(
+                    target=ingest_document,
+                    args=(routes.store, doc["id"]),
+                )
+                for doc in documents
+            ]
+            for worker in workers:
+                worker.start()
+            for worker in workers:
+                worker.join(timeout=5)
+
+        self.assertTrue(all(not worker.is_alive() for worker in workers))
+        self.assertEqual(max_active, 1)
+        self.assertTrue(
+            all(routes.store.get(doc["id"])["status"] == "ready" for doc in documents)
+        )
 
 
 class ChatStoreTests(unittest.TestCase):
@@ -155,6 +404,11 @@ class ChatStoreTests(unittest.TestCase):
 
         with patch.object(self.store, "_save", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
+                self.store.append_pair("new-session", "doc-1", "Question", "Answer", [])
+        self.assertIsNone(self.store.history("new-session"))
+
+        with patch.object(self.store, "_save", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
                 self.store.clear("session-1")
         self.assertIsNotNone(self.store.history("session-1"))
 
@@ -181,6 +435,10 @@ class ChatStoreTests(unittest.TestCase):
 
 
 class RagChatTests(unittest.TestCase):
+    def test_chat_request_accepts_existing_payload_shape(self):
+        req = routes.ChatRequest(document_id="doc-1", question="Question")
+        self.assertIsNone(req.request_id)
+
     def test_missing_document_passed_directly(self):
         store = DocumentStore(Path(tempfile.mkdtemp()) / "docs.json")
         rag.init_chat_store(Path(tempfile.mkdtemp()) / "chat.json")
@@ -220,6 +478,45 @@ class RagChatTests(unittest.TestCase):
         session = chat.history("session-1", doc["id"])
         self.assertEqual(len(session["messages"]), 2)
         self.assertEqual(session["messages"][1]["content"], rag.NOT_FOUND)
+
+    def test_retried_request_id_returns_saved_answer_without_duplicate_generation(self):
+        data_dir = Path(tempfile.mkdtemp())
+        store = DocumentStore(data_dir / "docs.json")
+        doc = store.create("book.pdf", 10, "local", "collection")
+        store.update(doc["id"], status="ready")
+        chat = rag.init_chat_store(data_dir / "chat.json")
+
+        with (
+            patch("app.rag.embed_query", return_value=[0.1]) as embed_query,
+            patch(
+                "app.rag.vectorstore.query",
+                return_value=[{"text": "Context", "page": 1, "source": "book.pdf"}],
+            ),
+            patch("app.rag.generate_answer", return_value="Answer") as generate,
+        ):
+            first = rag.answer_question(
+                store, doc["id"], "Question", "session-1", None, "request-1"
+            )
+            retry = rag.answer_question(
+                store, doc["id"], "Question", "session-1", None, "request-1"
+            )
+            with self.assertRaises(RequestIdConflict):
+                rag.answer_question(
+                    store, doc["id"], "Different question", "session-1", None, "request-1"
+                )
+
+        self.assertEqual(first, retry)
+        self.assertEqual(set(first), {"answer", "sources", "session_id"})
+        embed_query.assert_called_once()
+        generate.assert_called_once()
+        self.assertEqual(len(chat.history("session-1")["messages"]), 2)
+        restarted = ChatStore(data_dir / "chat.json")
+        self.assertEqual(
+            restarted.request_result(
+                "session-1", doc["id"], "Question", "request-1"
+            ),
+            first,
+        )
 
     def test_session_document_mismatch_is_exposed_by_api_routes(self):
         data_dir = Path(tempfile.mkdtemp())

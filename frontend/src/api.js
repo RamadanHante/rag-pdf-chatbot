@@ -57,6 +57,7 @@ export function uploadDocument(file, onProgress) {
     const xhr = new XMLHttpRequest();
 
     xhr.open("POST", `${API_BASE}/documents`);
+    xhr.timeout = 300000;
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
@@ -65,19 +66,26 @@ export function uploadDocument(file, onProgress) {
     };
 
     xhr.onerror = () =>
-      reject(new Error("Can't reach the server. Is the backend running?"));
+      reject(new Error("The upload connection was interrupted. Check your connection and try again."));
+    xhr.ontimeout = () =>
+      reject(new Error("The upload timed out before it was confirmed. Check the document list before retrying."));
+    xhr.onabort = () => reject(new Error("The upload was cancelled."));
 
     xhr.onload = () => {
-      let data = {};
+      let data;
 
       try {
         data = JSON.parse(xhr.responseText);
       } catch {
-        // Ignore invalid JSON.
+        data = null;
       }
 
       if (xhr.status >= 200 && xhr.status < 300) {
-        resolve(data);
+        if (data && typeof data === "object" && typeof data.id === "string") {
+          resolve(data);
+        } else {
+          reject(new Error("The server returned an invalid upload response. Check the document list before retrying."));
+        }
       } else {
         reject(
           new Error(

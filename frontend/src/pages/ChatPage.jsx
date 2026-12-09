@@ -140,7 +140,11 @@ export default function ChatPage({
                 <div className="text">{m.text}</div>
                 {m.role === "assistant" && <Sources sources={m.sources} />}
                 {m.role === "error" && (
-                  <button className="btn small-btn" disabled={sending} onClick={() => onAsk(m.retry, true)}>
+                  <button
+                    className="btn small-btn"
+                    disabled={sending}
+                    onClick={() => onAsk(m.retry, true, m.requestId)}
+                  >
                     Try again
                   </button>
                 )}

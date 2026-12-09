@@ -1,5 +1,6 @@
 """HTTP API (SRS 5.2)."""
 import logging
+import os
 import re
 from typing import Optional
 
@@ -9,13 +10,14 @@ from pydantic import BaseModel, Field
 from . import rag, vectorstore
 from .config import settings
 from .embeddings import EmbeddingError, collection_name
-from .ingestion import ingest_document
+from .ingestion import ingest_document, ingestion_lock
 from .llm import LLMError
 from .storage import (
     ChatStore,
     DocumentNotFound,
     READY,
     DocumentStore,
+    RequestIdConflict,
     SessionCleared,
     SessionDocumentMismatch,
 )
@@ -78,9 +80,11 @@ async def upload_document(background: BackgroundTasks, file: UploadFile = File(.
     # Create the record first so we have a safe internal id for the filename.
     doc = store.create(display_name, 0, settings.EMBEDDING_PROVIDER, collection_name())
     path = store.pdf_path(doc["id"])
+    temp_path = path.with_name(f".{path.name}.uploading")
     size = len(head)
+    complete = False
     try:
-        with open(path, "wb") as out:
+        with open(temp_path, "wb") as out:
             out.write(head)
             while True:
                 part = await file.read(1024 * 1024)
@@ -92,18 +96,30 @@ async def upload_document(background: BackgroundTasks, file: UploadFile = File(.
                         413, f"This file is too large. The limit is {settings.MAX_UPLOAD_MB} MB."
                     )
                 out.write(part)
+        os.replace(temp_path, path)
+        doc = store.update(doc["id"], size=size)
+        if not doc:
+            raise HTTPException(404, "The document upload was cancelled.")
+        background.add_task(ingest_document, store, doc["id"])
+        complete = True
+        log.info("Saved uploaded PDF for document %s (%s bytes)", doc["id"], size)
+        return _public(doc)
     except HTTPException:
-        path.unlink(missing_ok=True)
-        store.delete(doc["id"])
         raise
     except OSError:
-        path.unlink(missing_ok=True)
-        store.delete(doc["id"])
+        log.exception("Could not save uploaded PDF for document %s", doc["id"])
         raise HTTPException(500, "The file could not be saved on the server.")
-
-    doc = store.update(doc["id"], size=size)
-    background.add_task(ingest_document, store, doc["id"])
-    return _public(doc)
+    finally:
+        if not complete:
+            for candidate in (temp_path, path):
+                try:
+                    candidate.unlink(missing_ok=True)
+                except OSError:
+                    log.exception("Could not remove incomplete PDF for document %s", doc["id"])
+            try:
+                store.delete(doc["id"])
+            except Exception:
+                log.exception("Could not remove incomplete upload record %s", doc["id"])
 
 
 @router.get("/documents")
@@ -124,7 +140,7 @@ def delete_document(doc_id: str):
     doc = store.get(doc_id)
     if not doc:
         raise HTTPException(404, "Document not found.")
-    with rag.chat_lock():
+    with ingestion_lock(), rag.chat_lock():
         try:
             vectorstore.delete_document(doc["collection"], doc_id)
         except Exception:
@@ -141,6 +157,7 @@ class ChatRequest(BaseModel):
     document_id: str
     question: str = Field(min_length=1, max_length=2000)
     session_id: Optional[str] = Field(default=None, max_length=100)
+    request_id: Optional[str] = Field(default=None, max_length=100)
     top_k: Optional[int] = Field(default=None, ge=1, le=20)
 
 
@@ -163,12 +180,16 @@ def chat(req: ChatRequest):
             "Remove it and upload it again.",
         )
     try:
-        return rag.answer_question(store, req.document_id, question, req.session_id, req.top_k)
+        return rag.answer_question(
+            store, req.document_id, question, req.session_id, req.top_k, req.request_id
+        )
     except DocumentNotFound as exc:
         raise HTTPException(404, str(exc))
     except SessionDocumentMismatch as exc:
         raise HTTPException(409, str(exc))
     except SessionCleared as exc:
+        raise HTTPException(409, str(exc))
+    except RequestIdConflict as exc:
         raise HTTPException(409, str(exc))
     except LLMError as exc:
         raise HTTPException(exc.status_code, exc.message)

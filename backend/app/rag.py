@@ -12,6 +12,7 @@ from .storage import (
     ChatStore,
     DocumentNotFound,
     DocumentStore,
+    RequestIdConflict,
     SessionCleared,
     SessionDocumentMismatch,
 )
@@ -81,7 +82,12 @@ def _sources(chunks: List[dict], doc: dict) -> List[dict]:
 
 
 def answer_question(
-    store: DocumentStore, doc_id: str, question: str, session_id: Optional[str], top_k: Optional[int]
+    store: DocumentStore,
+    doc_id: str,
+    question: str,
+    session_id: Optional[str],
+    top_k: Optional[int],
+    request_id: Optional[str] = None,
 ) -> dict:
     with _lock:
         doc = store.get(doc_id)
@@ -91,6 +97,11 @@ def answer_question(
         existing = get_chat_store().get(resolved_session)
         if existing and existing["document_id"] != doc_id:
             raise SessionDocumentMismatch("This session belongs to a different document.")
+        previous_result = get_chat_store().request_result(
+            resolved_session, doc_id, question, request_id
+        )
+        if previous_result:
+            return previous_result
 
         k = max(1, min(top_k or settings.TOP_K, 20))
         q_vec = embed_query(question)
@@ -102,6 +113,6 @@ def answer_question(
             answer = generate_answer(question, chunks, _history(resolved_session))
 
         get_chat_store().append_pair(
-            resolved_session, doc_id, question, answer, sources
+            resolved_session, doc_id, question, answer, sources, request_id
         )
         return {"answer": answer, "sources": sources, "session_id": resolved_session}
