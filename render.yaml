@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: rag-pdf-chatbot
+    runtime: python
+    plan: free
+    buildCommand: cd frontend && npm ci && npm run build && cd ../backend && pip install -r requirements.txt
+    startCommand: cd backend && uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: LLM_PROVIDER
+        value: gemini
+      - key: EMBEDDING_PROVIDER
+        value: local
+      - key: CORS_ORIGINS
+        value: https://rag-pdf-chatbot.onrender.com
+      - key: GEMINI_API_KEY
+        sync: false
