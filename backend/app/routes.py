@@ -2,16 +2,24 @@
 import logging
 import os
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from . import rag, vectorstore
+from .agent_controller import (
+    AgentConfigurationError,
+    AgentExecutionError,
+    AgentInputError,
+    agent_registry,
+    get_agent_controller,
+)
 from .config import settings
 from .embeddings import EmbeddingError, collection_name
 from .ingestion import ingest_document, ingestion_lock
 from .llm import LLMError
+from .rag_search import create_rag_search_tool, selected_document_scope
 from .storage import (
     ChatStore,
     DocumentNotFound,
@@ -34,7 +42,32 @@ def init_store() -> DocumentStore:
     settings.ensure_dirs()
     store = DocumentStore(settings.registry_path)
     chat_store = rag.init_chat_store(settings.chat_history_path)
+    if agent_registry.get("rag_search") is None:
+        agent_registry.register(create_rag_search_tool(_get_document_store))
     return store
+
+
+def _get_document_store() -> DocumentStore:
+    if store is None:
+        raise RuntimeError("Document storage is not initialized.")
+    return store
+
+
+def _ready_document(doc_id: str) -> dict:
+    doc = store.get(doc_id)
+    if not doc:
+        raise HTTPException(404, "That document no longer exists. Please select another one.")
+    if doc["status"] != READY:
+        raise HTTPException(
+            409, f"This document is not ready yet (status: {doc['status']}). Please wait or re-upload it."
+        )
+    if doc["embedding_provider"] != settings.EMBEDDING_PROVIDER:
+        raise HTTPException(
+            409,
+            "This document was indexed with a different embedding provider. "
+            "Remove it and upload it again.",
+        )
+    return doc
 
 
 # ------------------------------------------------------------------ system
@@ -166,19 +199,7 @@ def chat(req: ChatRequest):
     question = req.question.strip()
     if not question:
         raise HTTPException(400, "Please type a question.")
-    doc = store.get(req.document_id)
-    if not doc:
-        raise HTTPException(404, "That document no longer exists. Please select another one.")
-    if doc["status"] != READY:
-        raise HTTPException(
-            409, f"This document is not ready yet (status: {doc['status']}). Please wait or re-upload it."
-        )
-    if doc["embedding_provider"] != settings.EMBEDDING_PROVIDER:
-        raise HTTPException(
-            409,
-            "This document was indexed with a different embedding provider. "
-            "Remove it and upload it again.",
-        )
+    _ready_document(req.document_id)
     try:
         return rag.answer_question(
             store, req.document_id, question, req.session_id, req.top_k, req.request_id
@@ -218,3 +239,42 @@ def get_session_history(session_id: str, document_id: Optional[str] = None):
     if document_id and session["document_id"] != document_id:
         raise HTTPException(409, "This session belongs to a different document.")
     return session
+
+
+# --------------------------------------------------------------- Agent Mode
+class AgentHistoryMessage(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class AgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    question: str = Field(min_length=1, max_length=2000)
+    history: list[AgentHistoryMessage] = Field(default_factory=list, max_length=20)
+    document_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+
+
+class AgentResponse(BaseModel):
+    answer: str
+
+
+@router.post("/agent", response_model=AgentResponse)
+async def agent(req: AgentRequest) -> AgentResponse:
+    if req.document_id:
+        _ready_document(req.document_id)
+    try:
+        with selected_document_scope(req.document_id):
+            answer = await get_agent_controller().run(
+                req.question,
+                [message.model_dump() for message in req.history],
+            )
+    except AgentInputError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except AgentConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except AgentExecutionError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    return AgentResponse(answer=answer)

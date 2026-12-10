@@ -81,6 +81,14 @@ def _sources(chunks: List[dict], doc: dict) -> List[dict]:
     ]
 
 
+def retrieve_chunks_for_document(
+    doc: dict, question: str, top_k: Optional[int] = None
+) -> List[dict]:
+    k = max(1, min(top_k or settings.TOP_K, 20))
+    q_vec = embed_query(question)
+    return vectorstore.query(doc["collection"], doc["id"], q_vec, k)
+
+
 def answer_question(
     store: DocumentStore,
     doc_id: str,
@@ -103,9 +111,7 @@ def answer_question(
         if previous_result:
             return previous_result
 
-        k = max(1, min(top_k or settings.TOP_K, 20))
-        q_vec = embed_query(question)
-        chunks = vectorstore.query(doc["collection"], doc_id, q_vec, k)
+        chunks = retrieve_chunks_for_document(doc, question, top_k)
         sources = _sources(chunks, doc)
         if not chunks:
             answer = NOT_FOUND
