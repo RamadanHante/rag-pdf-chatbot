@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
 import UploadPanel from "../components/UploadPanel.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 
@@ -137,7 +140,13 @@ export default function ChatPage({
                 </div>
               )}
               <div className="bubble">
-                <div className="text">{m.text}</div>
+                <div className={"text " + (m.role === "assistant" ? "markdown-content" : "")}>
+                  {m.role === "assistant" ? (
+                    <ReactMarkdown remarkPlugins={[remarkGfm, remarkBreaks]}>
+                      {m.text}
+                    </ReactMarkdown>
+                  ) : m.text}
+                </div>
                 {m.role === "assistant" && <Sources sources={m.sources} />}
                 {m.role === "error" && (
                   <button

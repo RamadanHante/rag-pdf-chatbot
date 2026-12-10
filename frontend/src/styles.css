@@ -491,9 +491,72 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   box-shadow: var(--shadow);
 }
 .msg.user .bubble { background: var(--user-bubble); border-color: var(--user-bubble-border); color: var(--text); border-bottom-right-radius: 4px; }
-.msg.assistant .bubble { border-bottom-left-radius: 4px; }
+.msg.assistant .bubble { max-width: min(86%, 820px); border-bottom-left-radius: 4px; }
 .msg.error .bubble { background: var(--error-surface); border-color: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--error-text); }
 .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.msg.assistant .markdown-content { white-space: normal; }
+.markdown-content > :first-child { margin-top: 0; }
+.markdown-content > :last-child { margin-bottom: 0; }
+.markdown-content p { margin: 0 0 .85em; line-height: 1.75; }
+.markdown-content h1,
+.markdown-content h2,
+.markdown-content h3,
+.markdown-content h4 {
+  margin: 1.1em 0 .45em;
+  line-height: 1.35;
+  font-weight: 700;
+}
+.markdown-content h1 { font-size: 1.15em; }
+.markdown-content h2 { font-size: 1.08em; }
+.markdown-content h3,
+.markdown-content h4 { font-size: 1em; }
+.markdown-content ul,
+.markdown-content ol { margin: .45em 0 .9em; padding-left: 1.5em; }
+.markdown-content li { margin: .25em 0; padding-left: .1em; }
+.markdown-content li > ul,
+.markdown-content li > ol { margin: .3em 0; }
+.markdown-content a { color: var(--primary-hover); text-decoration: underline; text-underline-offset: 2px; }
+.markdown-content :not(pre) > code {
+  overflow-wrap: anywhere;
+  font-size: .9em;
+}
+.markdown-content pre {
+  overflow-x: auto;
+  margin: .85em 0;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface-3);
+  line-height: 1.5;
+}
+.markdown-content pre code {
+  display: block;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  white-space: pre;
+}
+.markdown-content blockquote {
+  margin: .8em 0;
+  padding: .1em 0 .1em 1em;
+  border-left: 2px solid var(--source-accent);
+  color: var(--muted);
+}
+.markdown-content table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  border-collapse: collapse;
+  margin: .85em 0;
+}
+.markdown-content th,
+.markdown-content td {
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  text-align: left;
+}
+.markdown-content th { background: var(--surface-3); font-weight: 650; }
+.markdown-content hr { border: 0; border-top: 1px solid var(--border); margin: 1em 0; }
 .typing { color: var(--muted); font-style: normal; }
 .notice {
   align-self: center;
@@ -630,6 +693,7 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   .suggestions { grid-template-columns: 1fr; margin-top: 18px; }
   .suggestions button { min-height: 48px; }
   .bubble { max-width: calc(100% - 44px); font-size: 13px; }
+  .msg.assistant .bubble { max-width: calc(100% - 44px); }
   .avatar { width: 32px; height: 32px; }
   .msg.user { gap: 8px; }
   .sources summary { flex-wrap: wrap; }
