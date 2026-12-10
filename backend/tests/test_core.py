@@ -316,6 +316,66 @@ class UploadReliabilityTests(unittest.TestCase):
             all(routes.store.get(doc["id"])["status"] == "ready" for doc in documents)
         )
 
+    def test_ingestion_persists_bounded_embedding_batches(self):
+        from app.storage import READY
+
+        doc = routes.store.create("many-chunks.pdf", 10, "local", "collection")
+        routes.store.pdf_path(doc["id"]).write_bytes(b"%PDF-1.4")
+        texts = []
+
+        def embed(batch):
+            texts.append(batch)
+            return [[0.1, 0.2] for _ in batch]
+
+        with (
+            patch("app.ingestion.extract_pages", return_value=[(4, "abcdefghij " * 8)]),
+            patch("app.ingestion.settings.CHUNK_SIZE", 10),
+            patch("app.ingestion.settings.CHUNK_OVERLAP", 0),
+            patch("app.ingestion.BATCH", 2),
+            patch("app.ingestion.embed_documents", side_effect=embed),
+            patch("app.ingestion.vectorstore.add_chunks") as add_chunks,
+        ):
+            ingest_document(routes.store, doc["id"])
+
+        stored_chunks = [
+            chunk
+            for call in add_chunks.call_args_list
+            for chunk in call.args[3]
+        ]
+        self.assertGreater(len(stored_chunks), 2)
+        self.assertTrue(all(len(batch) <= 2 for batch in texts))
+        self.assertTrue(all(len(call.args[3]) <= 2 for call in add_chunks.call_args_list))
+        self.assertEqual(
+            [chunk["chunk_index"] for chunk in stored_chunks],
+            list(range(len(stored_chunks))),
+        )
+        self.assertTrue(all(chunk["page"] == 4 for chunk in stored_chunks))
+        self.assertEqual(routes.store.get(doc["id"])["status"], READY)
+
+    def test_ingestion_failure_removes_already_persisted_batches(self):
+        from app.embeddings import EmbeddingError
+
+        doc = routes.store.create("partial.pdf", 10, "local", "collection")
+        routes.store.pdf_path(doc["id"]).write_bytes(b"%PDF-1.4")
+
+        with (
+            patch("app.ingestion.extract_pages", return_value=[(1, "abcdefghij " * 8)]),
+            patch("app.ingestion.settings.CHUNK_SIZE", 10),
+            patch("app.ingestion.settings.CHUNK_OVERLAP", 0),
+            patch("app.ingestion.BATCH", 2),
+            patch(
+                "app.ingestion.embed_documents",
+                side_effect=[[[0.1, 0.2], [0.3, 0.4]], EmbeddingError("embedding failed")],
+            ),
+            patch("app.ingestion.vectorstore.add_chunks") as add_chunks,
+            patch("app.ingestion.vectorstore.delete_document") as delete_document,
+        ):
+            ingest_document(routes.store, doc["id"])
+
+        self.assertEqual(add_chunks.call_count, 1)
+        delete_document.assert_called_once_with("collection", doc["id"])
+        self.assertEqual(routes.store.get(doc["id"])["status"], FAILED)
+
 
 class ChatStoreTests(unittest.TestCase):
     def setUp(self):

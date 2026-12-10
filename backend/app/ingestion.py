@@ -11,7 +11,7 @@ from .pdf_processing import PdfProcessingError, extract_pages
 from .storage import FAILED, READY, DocumentStore
 
 log = logging.getLogger("rag.ingest")
-BATCH = 64
+BATCH = 16
 _ingestion_lock = threading.Lock()
 
 
@@ -37,20 +37,27 @@ def _ingest_document(store: DocumentStore, doc_id: str) -> None:
         log.info("Extracted %s pages from document %s", len(pages), doc_id)
 
         chunks = chunk_pages(pages, settings.CHUNK_SIZE, settings.CHUNK_OVERLAP)
+        del pages
         if not chunks:
             raise PdfProcessingError("No readable text was found in this PDF.")
         log.info("Created %s chunks for document %s", len(chunks), doc_id)
 
-        vectors = []
         for i in range(0, len(chunks), BATCH):
-            batch = [c["text"] for c in chunks[i : i + BATCH]]
-            vectors.extend(embed_documents(batch))
+            batch_chunks = chunks[i : i + BATCH]
+            batch_texts = [chunk["text"] for chunk in batch_chunks]
+            vectors = embed_documents(batch_texts)
+            # Document may have been removed while processing.
+            if not store.get(doc_id):
+                return
+            vectorstore.add_chunks(
+                doc["collection"], doc_id, doc["name"], batch_chunks, vectors
+            )
             store.update(doc_id, progress=10 + int(80 * min(i + BATCH, len(chunks)) / len(chunks)))
+            del batch_chunks, batch_texts, vectors
 
         # Document may have been removed while processing.
         if not store.get(doc_id):
             return
-        vectorstore.add_chunks(doc["collection"], doc_id, doc["name"], chunks, vectors)
         if store.update(doc_id, status=READY, progress=100, chunks=len(chunks), error=None):
             log.info("Document %s is ready with %s indexed chunks", doc_id, len(chunks))
     except (PdfProcessingError, EmbeddingError) as exc:
