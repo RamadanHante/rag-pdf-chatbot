@@ -279,7 +279,7 @@ button { cursor: pointer; }
   border: 0;
   border-radius: 0;
   background-color: var(--bg);
-  background-image: url("/images/documind-light-background1.webp.png");
+  background-image: url("/images/documind-light-background.webp.webp");
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
