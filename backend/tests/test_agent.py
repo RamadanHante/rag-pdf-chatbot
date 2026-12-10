@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
-from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
 from pydantic import Field, ValidationError
 
@@ -455,6 +455,36 @@ class AgentRouteTests(unittest.TestCase):
         self.assertEqual(controller.question, "Question")
         self.assertEqual(controller.history, [{"role": "user", "content": "Earlier question"}])
 
+    def test_agent_endpoint_uses_agent_prompt_not_chat_context_prompt(self):
+        answer = "Python is a general-purpose programming language used for many tasks."
+        model = RecordingFakeChatModel(messages=iter([AIMessage(content=answer)]))
+        controller = AgentController(model_factory=lambda **_kwargs: model)
+        app = FastAPI()
+        app.include_router(routes.router)
+
+        with (
+            patch.object(settings, "GEMINI_API_KEY", "mock-agent-key"),
+            patch("app.routes.get_agent_controller", return_value=controller),
+            patch("app.llm.generate_answer") as chat_generation,
+        ):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "What is Python and why is it used?"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"answer": answer})
+        system_messages = [
+            message
+            for message in model.seen_messages[0]
+            if isinstance(message, SystemMessage)
+        ]
+        self.assertEqual(len(system_messages), 1)
+        self.assertEqual(system_messages[0].content, SYSTEM_PROMPT)
+        self.assertNotIn("Answer ONLY using the text inside", system_messages[0].content)
+        self.assertIn("Do not apply a", system_messages[0].content)
+        chat_generation.assert_not_called()
+
     def test_agent_endpoint_rejects_system_role_with_validation_error(self):
         app = FastAPI()
         app.include_router(routes.router)
@@ -627,6 +657,8 @@ class AgentRouteTests(unittest.TestCase):
 
         self.assertEqual(answer, "Claude answer")
         self.assertEqual(fake_messages.request["model"], "claude-test-model")
+        self.assertEqual(fake_messages.request["system"], llm.SYSTEM_PROMPT)
+        self.assertIn("Answer ONLY using the text inside", llm.SYSTEM_PROMPT)
 
 
 class RagSearchToolTests(unittest.TestCase):

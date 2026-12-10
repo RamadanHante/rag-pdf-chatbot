@@ -27,6 +27,20 @@ without calling `rag_search`. PDF-specific requests must search first; combined
 answers should distinguish information found in the PDF from additional general
 context. If the PDF evidence is absent or insufficient, the agent should say so
 and must not invent document facts, names, page numbers, or citations.
+The controller constructs its own Agent Mode system message and does not call
+the normal chat generator or reuse its context-only system prompt. The existing
+frontend currently sends chat requests to `/api/chat`; Agent Mode requests must
+be sent to `/api/agent`.
+
+The React chat view now provides a Normal Chat / Agent Mode selector, with
+Normal Chat selected by default. Normal Chat retains its existing `/api/chat`
+payload and persisted per-document sessions. Agent Mode sends `question`,
+up to 20 prior user/assistant messages, and the selected ready document ID when
+available to `/api/agent`. Agent conversations are kept in frontend memory,
+separately for general questions and each selected document; they are not
+restored after a browser refresh because the Agent API has no persistent memory.
+Agent Mode remains usable for general questions when no ready document is
+selected.
 
 The tool reuses `rag.retrieve_chunks_for_document()` and therefore the existing
 query embedding and document-filtered vector-store search. Its request-local

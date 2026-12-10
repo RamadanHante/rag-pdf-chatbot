@@ -28,7 +28,8 @@ function Sources({ sources }) {
 
 export default function ChatPage({
   documents, activeDoc, uploads, uploadFile, dismissUpload, selectDocument,
-  messages, sending, historyLoading, clearing, onAsk, onClear, onGoDocuments,
+  messages, sending, historyLoading, clearing, mode = "normal", onModeChange = () => {},
+  onAsk, onClear, onGoDocuments,
 }) {
   const [text, setText] = useState("");
   const endRef = useRef(null);
@@ -48,7 +49,7 @@ export default function ChatPage({
   const submit = (e) => {
     e?.preventDefault();
     const q = text.trim();
-    if (!q || !ready || sending) return;
+    if (!q || (mode === "normal" && !ready) || sending) return;
     setText("");
     onAsk(q);
   };
@@ -56,6 +57,24 @@ export default function ChatPage({
   return (
     <div className="chat">
       <div className="docbar">
+        <div className="mode-selector" role="group" aria-label="Chat mode">
+          <button
+            type="button"
+            aria-pressed={mode === "normal"}
+            disabled={sending || clearing}
+            onClick={() => onModeChange("normal")}
+          >
+            Normal Chat
+          </button>
+          <button
+            type="button"
+            aria-pressed={mode === "agent"}
+            disabled={sending || clearing}
+            onClick={() => onModeChange("agent")}
+          >
+            Agent Mode
+          </button>
+        </div>
         {hasAnyDoc ? (
           <>
             <div className="docbar-context">
@@ -75,11 +94,13 @@ export default function ChatPage({
               ))}
             </select>
             {activeDoc && <StatusBadge status={activeDoc.status} progress={activeDoc.progress} />}
-            <button className="btn" onClick={onClear} disabled={!messages.length || clearing}>
-              {clearing ? "Clearing…" : "Clear conversation"}
-            </button>
           </>
         ) : null}
+        {(hasAnyDoc || mode === "agent") && (
+          <button className="btn" onClick={onClear} disabled={!messages.length || clearing}>
+            {clearing ? "Clearing…" : "Clear conversation"}
+          </button>
+        )}
       </div>
 
       {activeDoc?.status === "failed" && (
@@ -87,7 +108,10 @@ export default function ChatPage({
       )}
       {activeDoc?.status === "processing" && (
         <div className="banner">
-          “{activeDoc.name}” is being processed. You can ask questions once it shows Ready.
+          “{activeDoc.name}” is being processed.
+          {mode === "agent"
+            ? " You can still ask general-knowledge questions."
+            : " You can ask questions once it shows Ready."}
         </div>
       )}
 
@@ -97,7 +121,29 @@ export default function ChatPage({
         )}
         {!messages.length && (
           <div className="empty">
-            {!hasAnyDoc ? (
+            {mode === "agent" ? (
+              <>
+                <div className="empty-mark">AI</div>
+                <h2>{ready ? `Ask about “${activeDoc.name}” or anything else` : "Ask me anything"}</h2>
+                <p>
+                  {ready
+                    ? "Agent Mode can answer general questions or search the selected PDF when needed."
+                    : "Ask a general-knowledge question now, or select a ready PDF for document-grounded answers."}
+                </p>
+                {ready && (
+                  <div className="suggestions">
+                    {suggestions.map((suggestion) => (
+                      <button type="button" key={suggestion} onClick={() => onAsk(suggestion)} disabled={sending}>
+                        {suggestion}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {!hasAnyDoc && (
+                  <UploadPanel uploads={uploads} onUpload={(f) => uploadFile(f)} onDismiss={dismissUpload} compact />
+                )}
+              </>
+            ) : !hasAnyDoc ? (
               <>
                 <div className="empty-mark">PDF</div>
                 <h2>Start with a document</h2>
@@ -164,7 +210,9 @@ export default function ChatPage({
         {sending && (
           <div className="msg assistant">
             <div className="avatar assistant" aria-hidden="true">AI</div>
-            <div className="bubble typing">Searching the document and thinking…</div>
+            <div className="bubble typing">
+              {mode === "agent" ? "Agent Mode is thinking…" : "Searching the document and thinking…"}
+            </div>
           </div>
         )}
         <div ref={endRef} />
@@ -176,19 +224,34 @@ export default function ChatPage({
             value={text}
             rows={2}
             maxLength={2000}
-            placeholder={ready ? "Ask a question about the document…" : "Upload or select a ready document to ask questions"}
-            disabled={!ready}
+            placeholder={
+              mode === "agent"
+                ? ready
+                  ? "Ask anything or ask about the selected PDF…"
+                  : "Ask a general question or select a ready PDF…"
+                : ready
+                  ? "Ask a question about the document…"
+                  : "Upload or select a ready document to ask questions"
+            }
+            disabled={mode === "normal" && !ready}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Enter" && !e.shiftKey) submit(e);
             }}
           />
-          <button className="send-btn" type="submit" aria-label="Send message" disabled={!ready || sending || !text.trim()}>
+          <button
+            className="send-btn"
+            type="submit"
+            aria-label="Send message"
+            disabled={(mode === "normal" && !ready) || sending || !text.trim()}
+          >
             <span>Send</span>
             <span aria-hidden="true">↑</span>
           </button>
         </div>
-        <div className="composer-hint">Enter to send · Shift+Enter for a new line</div>
+        <div className="composer-hint">
+          {mode === "agent" ? "Agent Mode can use general knowledge and search the selected PDF when needed." : "Enter to send · Shift+Enter for a new line"}
+        </div>
       </form>
     </div>
   );

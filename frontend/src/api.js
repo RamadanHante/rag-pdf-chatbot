@@ -46,6 +46,32 @@ export const sendChat = (payload) =>
     body: JSON.stringify(payload),
   });
 
+export const sendAgent = (payload) =>
+  request("/agent", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const sendMessage = (mode, payload) => {
+  if (mode === "normal") return sendChat(payload);
+  if (mode === "agent") return sendAgent(payload);
+  throw new Error(`Unknown chat mode: ${mode}`);
+};
+
+export const createAgentPayload = (question, messages = [], documentId = null) => ({
+  question,
+  history: messages
+    .filter(
+      (message) =>
+        (message.role === "user" || message.role === "assistant") &&
+        typeof message.text === "string" &&
+        message.text.trim()
+    )
+    .slice(-20)
+    .map(({ role, text }) => ({ role, content: text })),
+  ...(documentId ? { document_id: documentId } : {}),
+});
+
 export const clearSession = (id) =>
   request(`/chat/session/${encodeURIComponent(id)}`, { method: "DELETE" });
 

@@ -491,6 +491,30 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   border-bottom: 1px solid var(--border);
   padding: 10px 0;
 }
+.mode-selector {
+  display: inline-flex; flex: 0 0 auto; align-items: center; gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.mode-selector button {
+  min-height: 30px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 750;
+  white-space: nowrap;
+}
+.mode-selector button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+}
+.mode-selector button:disabled { opacity: .55; cursor: not-allowed; }
 .docbar-context { min-width: 0; display: flex; flex-direction: column; margin-right: auto; }
 .docbar-context span { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .08em; }
 .docbar-context strong { max-width: 330px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; margin-top: 3px; }
@@ -775,7 +799,9 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   .page { padding: 24px 16px 40px; }
   h1 { font-size: 26px; }
   .chat { height: calc(100% - 64px); padding: 0 12px; }
-  .docbar { min-height: 58px; gap: 7px; }
+  .docbar { min-height: 58px; gap: 7px; flex-wrap: wrap; }
+  .mode-selector { flex: 1 0 100%; }
+  .mode-selector button { flex: 1; }
   .docbar select { max-width: 150px; flex: 1; }
   .docbar .badge { display: none; }
   .docbar .btn { min-height: 36px; padding: 7px 9px; font-size: 11px; }
