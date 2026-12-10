@@ -77,3 +77,16 @@ Actual verification results:
 ## 6. Limitations
 
 Browser automation was not available as part of the build verification, so live visual contrast and instant-switch behavior should receive a manual browser check.
+
+## 7. Light Mode Workspace Frame Consistency
+
+The Light Mode `.main` workspace now uses the same desktop frame geometry as Dark Mode: `10px 10px 10px 0` margin, a `1px solid var(--border)` border, an `18px` radius, and clipped overflow. This lets its existing background image follow the same rounded container boundary without changing the image or theme colors.
+
+At widths up to 760px, Light Mode now mirrors Dark Mode's existing edge-to-edge workspace override (`margin: 0`, no border, and no radius). Dark Mode rules were not changed. Shared component styling and all application behavior remain unchanged.
+
+Verification for this consistency update:
+
+- `npm run build` from `frontend/` completed successfully.
+- Desktop and narrow-screen CSS rules were compared with the existing Dark Mode frame rules.
+- The Light Mode image URL, colors, and image file were left unchanged.
+- No backend files or unrelated frontend components were modified.

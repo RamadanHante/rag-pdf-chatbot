@@ -275,9 +275,10 @@ button { cursor: pointer; }
     linear-gradient(135deg, #12264d 0%, #1d4ed8 18%, #4c1d95 42%, #e11d48 68%, #ef4444 86%, #0f0f11 100%);
 }
 :root[data-theme="light"] .main {
-  margin: 0;
-  border: 0;
-  border-radius: 0;
+  margin: 10px 10px 10px 0;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  overflow: hidden;
   background-color: var(--bg);
   background-image: url("/images/documind-light-background1.webp.png");
   background-position: center;
@@ -744,6 +745,11 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
 @media (max-width: 760px) {
   .topbar { display: flex; }
   :root:not([data-theme="light"]) .main {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+  :root[data-theme="light"] .main {
     margin: 0;
     border: 0;
     border-radius: 0;
