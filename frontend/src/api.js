@@ -52,6 +52,22 @@ export const sendAgent = (payload) =>
     body: JSON.stringify(payload),
   });
 
+export const sendQuiz = (payload, selectedDocumentId = null) => {
+  const headers = { "Content-Type": "application/json" };
+  if (payload?.source === "selected_pdf") {
+    if (typeof selectedDocumentId !== "string" || !selectedDocumentId.trim()) {
+      throw new Error("Select a ready PDF before generating a quiz.");
+    }
+    headers["X-Selected-Document-ID"] = selectedDocumentId.trim();
+  }
+
+  return request("/quiz", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+  });
+};
+
 export const sendMessage = (mode, payload) => {
   if (mode === "normal") return sendChat(payload);
   if (mode === "agent") return sendAgent(payload);

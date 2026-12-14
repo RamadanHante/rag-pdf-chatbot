@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createTestServer } from "./createTestServer.js";
 
 const markdown = [
   "## Main topic",
@@ -33,10 +33,7 @@ const markdown = [
   "[unsafe link](javascript:alert(1))",
 ].join("\n");
 
-const server = await createServer({
-  server: { middlewareMode: true },
-  appType: "custom",
-});
+const server = await createTestServer();
 
 try {
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");

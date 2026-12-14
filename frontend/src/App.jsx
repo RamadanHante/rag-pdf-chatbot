@@ -77,6 +77,9 @@ export default function App() {
   const [topK, setTopK] = useState(Number(read("topK", "0")) || 0); // 0 = server default
   const [historyLoading, setHistoryLoading] = useState(false);
   const [clearing, setClearing] = useState(false);
+  const [quizResult, setQuizResult] = useState(null);
+  const [quizLoading, setQuizLoading] = useState(false);
+  const [quizError, setQuizError] = useState("");
   const [theme, setTheme] = useState(readTheme);
   const chatModeRef = useRef(chatMode);
   chatModeRef.current = chatMode;
@@ -89,6 +92,18 @@ export default function App() {
   const agentRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const historyLoadKeyRef = useRef("");
+  const quizRequestRef = useRef(0);
+  const quizLoadingRef = useRef(false);
+  const quizRetryRef = useRef(null);
+
+  const resetQuizContext = useCallback(() => {
+    quizRequestRef.current++;
+    quizLoadingRef.current = false;
+    quizRetryRef.current = null;
+    setQuizResult(null);
+    setQuizLoading(false);
+    setQuizError("");
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
@@ -147,6 +162,7 @@ export default function App() {
       setMessages([]);
       historyRequestRef.current++;
       agentRequestRef.current++;
+      resetQuizContext();
       setSending(false);
     }
     if (documents.length) {
@@ -171,7 +187,7 @@ export default function App() {
           : next;
       });
     }
-  }, [documents, activeId]);
+  }, [documents, activeId, resetQuizContext]);
 
   const activeDoc = documents.find((d) => d.id === activeId) || null;
   const agentScopeKey =
@@ -240,6 +256,7 @@ export default function App() {
       if (!doc || doc.id === activeId) return;
       historyRequestRef.current++;
       agentRequestRef.current++;
+      resetQuizContext();
       historyLoadKeyRef.current = "";
       setActiveId(doc.id);
       activeIdRef.current = doc.id;
@@ -255,7 +272,7 @@ export default function App() {
       setSending(false);
       setClearing(false);
     },
-    [activeId]
+    [activeId, resetQuizContext]
   );
 
   // ---- upload (FR-01, FR-07) ----
@@ -311,6 +328,7 @@ export default function App() {
       if (doc.id === activeId) {
         historyRequestRef.current++;
         agentRequestRef.current++;
+        resetQuizContext();
         setActiveId("");
         activeIdRef.current = "";
         write("activeDocId", "");
@@ -321,7 +339,7 @@ export default function App() {
       }
       await refresh();
     },
-    [activeId, refresh]
+    [activeId, refresh, resetQuizContext]
   );
 
   // ---- chat (FR-08, FR-14, FR-15) ----
@@ -426,9 +444,58 @@ export default function App() {
     [activeDoc, agentMessagesByScope, chatMode, sending, topK]
   );
 
+  const runQuiz = useCallback(async (payload, selectedDocumentId = null) => {
+    if (quizLoadingRef.current) return;
+    if (payload.source === "selected_pdf" && !selectedDocumentId) {
+      setQuizError("Select a ready PDF before generating a quiz.");
+      return;
+    }
+
+    const requestId = ++quizRequestRef.current;
+    quizLoadingRef.current = true;
+    quizRetryRef.current = { payload, selectedDocumentId };
+    setQuizError("");
+    setQuizLoading(true);
+    try {
+      const result = await api.sendQuiz(payload, selectedDocumentId);
+      if (requestId === quizRequestRef.current) {
+        setQuizResult({ id: requestId, data: result });
+      }
+    } catch (error) {
+      if (requestId === quizRequestRef.current) setQuizError(error.message);
+    } finally {
+      if (requestId === quizRequestRef.current) {
+        quizLoadingRef.current = false;
+        setQuizLoading(false);
+      }
+    }
+  }, []);
+
+  const generateQuiz = useCallback((payload) => {
+    const selectedDocumentId =
+      payload.source === "selected_pdf" && activeDoc?.status === "ready"
+        ? activeDoc.id
+        : null;
+    void runQuiz(payload, selectedDocumentId);
+  }, [activeDoc, runQuiz]);
+
+  const retryQuiz = useCallback(() => {
+    const previous = quizRetryRef.current;
+    if (!previous) return;
+    if (
+      previous.payload.source === "selected_pdf" &&
+      (activeDoc?.status !== "ready" || activeDoc.id !== previous.selectedDocumentId)
+    ) {
+      setQuizError("Select the same ready PDF again before retrying this quiz.");
+      return;
+    }
+    void runQuiz(previous.payload, previous.selectedDocumentId);
+  }, [activeDoc, runQuiz]);
+
   const clearConversation = useCallback(async () => {
     if (chatMode === "agent") {
       agentRequestRef.current++;
+      resetQuizContext();
       setSending(false);
       setAgentMessagesByScope((previous) => ({
         ...previous,
@@ -442,6 +509,7 @@ export default function App() {
     historyRequestRef.current++;
     setSending(false);
     if (!sid) {
+      resetQuizContext();
       setMessages([]);
       return;
     }
@@ -457,6 +525,7 @@ export default function App() {
       setClearing(false);
       return;
     }
+    resetQuizContext();
     const nextSid = newSessionId();
     if (docId) {
       const map = readSessionMap();
@@ -468,11 +537,14 @@ export default function App() {
     setMessages([]);
     setSending(false);
     setClearing(false);
-  }, [agentScopeKey, chatMode]);
+  }, [agentScopeKey, chatMode, resetQuizContext]);
 
   const changeChatMode = useCallback((mode) => {
-    if (mode === "normal" || mode === "agent") setChatMode(mode);
-  }, []);
+    if ((mode === "normal" || mode === "agent") && mode !== chatMode) {
+      resetQuizContext();
+      setChatMode(mode);
+    }
+  }, [chatMode, resetQuizContext]);
 
   const updateTopK = (v) => {
     setTopK(v);
@@ -588,6 +660,12 @@ export default function App() {
               mode={chatMode}
               onModeChange={changeChatMode}
               onAsk={ask}
+              quiz={quizResult?.data || null}
+              quizKey={quizResult?.id || ""}
+              quizLoading={quizLoading}
+              quizError={quizError}
+              onGenerateQuiz={generateQuiz}
+              onRetryQuiz={retryQuiz}
               onClear={clearConversation}
               onGoDocuments={() => goto("documents")}
             />

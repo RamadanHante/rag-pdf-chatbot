@@ -114,18 +114,13 @@ def _gemini_retry_delay(attempt: int, response: Optional[httpx.Response] = None)
     )
 
 
-def _generate_gemini(question: str, chunks: List[dict], history: List[dict]) -> str:
+def _generate_gemini_content(contents: List[dict], system_prompt: str) -> str:
     if not settings.GEMINI_API_KEY:
         raise LLMError(
             "The server has no Gemini API key configured. Set GEMINI_API_KEY in backend/.env.", 503
         )
-    contents = [
-        {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
-        for m in history
-    ]
-    contents.append({"role": "user", "parts": [{"text": _build_user_message(question, chunks)}]})
     body = {
-        "system_instruction": {"parts": [{"text": SYSTEM_PROMPT}]},
+        "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
         "generationConfig": {"maxOutputTokens": settings.LLM_MAX_TOKENS, "temperature": 0.2},
     }
@@ -204,6 +199,25 @@ def _generate_gemini(question: str, chunks: List[dict], history: List[dict]) -> 
     if not text:
         raise LLMError("Gemini returned an empty answer. Please try again.", 502)
     return text
+
+
+def generate_gemini_text(prompt: str, system_prompt: str) -> str:
+    """Generate plain text with the shared Gemini settings and retry handling."""
+    if not prompt.strip() or not system_prompt.strip():
+        raise LLMError("Gemini requires a nonempty prompt.", 400)
+    return _generate_gemini_content(
+        [{"role": "user", "parts": [{"text": prompt}]}],
+        system_prompt,
+    )
+
+
+def _generate_gemini(question: str, chunks: List[dict], history: List[dict]) -> str:
+    contents = [
+        {"role": "model" if m["role"] == "assistant" else "user", "parts": [{"text": m["content"]}]}
+        for m in history
+    ]
+    contents.append({"role": "user", "parts": [{"text": _build_user_message(question, chunks)}]})
+    return _generate_gemini_content(contents, SYSTEM_PROMPT)
 
 
 def generate_answer(question: str, chunks: List[dict], history: List[dict]) -> str:

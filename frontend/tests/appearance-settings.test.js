@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createTestServer } from "./createTestServer.js";
 import { discoverBackgroundImages } from "../vite.config.js";
 import {
   advanceColorCycle,
@@ -190,10 +190,7 @@ try {
   storage.set("appearanceSettings", "{invalid json");
   assert.deepEqual(readAppearanceSettings(), createDefaultAppearanceSettings());
 
-  const server = await createServer({
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
+  const server = await createTestServer();
   try {
     const { default: SettingsPage } = await server.ssrLoadModule(
       "/src/pages/SettingsPage.jsx"

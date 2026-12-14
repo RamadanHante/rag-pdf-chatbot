@@ -4,7 +4,7 @@ import os
 import re
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field
 
 from . import rag, vectorstore
@@ -19,6 +19,8 @@ from .config import settings
 from .embeddings import EmbeddingError, collection_name
 from .ingestion import ingest_document, ingestion_lock
 from .llm import LLMError
+from .quiz_models import QuizRequest, QuizResponse
+from .quiz_service import QuizGenerationError, generate_quiz
 from .rag_search import create_rag_search_tool, selected_document_scope
 from .storage import (
     ChatStore,
@@ -239,6 +241,33 @@ def get_session_history(session_id: str, document_id: Optional[str] = None):
     if document_id and session["document_id"] != document_id:
         raise HTTPException(409, "This session belongs to a different document.")
     return session
+
+
+# --------------------------------------------------------------------- quiz
+@router.post("/quiz", response_model=QuizResponse)
+def quiz(
+    req: QuizRequest,
+    x_selected_document_id: Optional[str] = Header(
+        default=None, alias="X-Selected-Document-ID"
+    ),
+) -> QuizResponse:
+    selected_document_id = None
+    if req.source == "selected_pdf":
+        selected_document_id = (x_selected_document_id or "").strip()
+        if not selected_document_id:
+            raise HTTPException(
+                400,
+                "Select a ready PDF before generating a quiz from a document.",
+            )
+
+    try:
+        return generate_quiz(
+            req,
+            selected_document_id=selected_document_id,
+            document_store=_get_document_store() if selected_document_id else None,
+        )
+    except QuizGenerationError as exc:
+        raise HTTPException(exc.status_code, exc.message) from exc
 
 
 # --------------------------------------------------------------- Agent Mode

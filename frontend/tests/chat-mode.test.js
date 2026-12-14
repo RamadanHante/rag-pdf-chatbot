@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { createServer } from "vite";
+import { createTestServer } from "./createTestServer.js";
 
-const server = await createServer({
-  server: { middlewareMode: true },
-  appType: "custom",
-});
+const server = await createTestServer();
 const originalFetch = globalThis.fetch;
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
 Object.defineProperty(globalThis, "localStorage", {
