@@ -24,22 +24,30 @@ export function readAgentConversations() {
                   (message) =>
                     message &&
                     typeof message === "object" &&
-                    VALID_ROLES.has(message.role) &&
-                    typeof message.text === "string"
+                    ((VALID_ROLES.has(message.role) &&
+                      typeof message.text === "string") ||
+                      (message.role === "quiz" &&
+                        typeof message.quizId === "string" &&
+                        message.quizId.length > 0 &&
+                        message.quizId.length <= 100))
                 )
-                .map((message) => ({
-                  role: message.role,
-                  text: message.text,
-                  ...(Array.isArray(message.sources)
-                    ? { sources: message.sources }
-                    : {}),
-                  ...(typeof message.retry === "string"
-                    ? { retry: message.retry }
-                    : {}),
-                  ...(typeof message.requestId === "string"
-                    ? { requestId: message.requestId }
-                    : {}),
-                }))
+                .map((message) =>
+                  message.role === "quiz"
+                    ? { role: "quiz", quizId: message.quizId }
+                    : {
+                        role: message.role,
+                        text: message.text,
+                        ...(Array.isArray(message.sources)
+                          ? { sources: message.sources }
+                          : {}),
+                        ...(typeof message.retry === "string"
+                          ? { retry: message.retry }
+                          : {}),
+                        ...(typeof message.requestId === "string"
+                          ? { requestId: message.requestId }
+                          : {}),
+                      }
+                )
             : [],
         ])
     );

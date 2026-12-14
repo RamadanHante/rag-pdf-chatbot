@@ -40,6 +40,11 @@ def selected_document_scope(document_id: Optional[str]) -> Iterator[None]:
         _selected_document_id.reset(token)
 
 
+def get_selected_document_id() -> Optional[str]:
+    """Return the document scoped to the current Agent request, if any."""
+    return _selected_document_id.get()
+
+
 def create_rag_search_tool(
     document_store_provider: Callable[[], DocumentStore],
 ) -> "BaseTool":

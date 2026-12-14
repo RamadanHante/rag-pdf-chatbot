@@ -9,6 +9,8 @@ import {
   readAgentConversations,
   writeAgentConversations,
 } from "./agentConversationStorage.js";
+import { submitQuizState, updateQuizAnswer } from "./quizLogic.js";
+import { readQuizStates, writeQuizStates } from "./quizStorage.js";
 import {
   advanceColorCycle,
   createDefaultModeAppearance,
@@ -72,6 +74,7 @@ export default function App() {
   const [agentMessagesByScope, setAgentMessagesByScope] = useState(
     readAgentConversations
   );
+  const [quizStates, setQuizStates] = useState(readQuizStates);
   const [appearance, setAppearance] = useState(readAppearanceSettings);
   const [sessionId, setSessionId] = useState(() => readSessionMap()[read("activeDocId", "")] || "");
   const [topK, setTopK] = useState(Number(read("topK", "0")) || 0); // 0 = server default
@@ -98,6 +101,10 @@ export default function App() {
   useEffect(() => {
     writeAgentConversations(agentMessagesByScope);
   }, [agentMessagesByScope]);
+
+  useEffect(() => {
+    writeQuizStates(quizStates);
+  }, [quizStates]);
 
   useEffect(() => {
     writeAppearanceSettings(appearance);
@@ -170,8 +177,26 @@ export default function App() {
           ? previous
           : next;
       });
+
+      const retainedQuizIds = new Set(
+        Object.entries(agentMessagesByScope)
+          .filter(([id]) => id === GENERAL_AGENT_SCOPE || ids.has(id))
+          .flatMap(([, conversation]) =>
+            conversation
+              .filter((message) => message.role === "quiz")
+              .map((message) => message.quizId)
+          )
+      );
+      setQuizStates((previous) => {
+        const next = Object.fromEntries(
+          Object.entries(previous).filter(([id]) => retainedQuizIds.has(id))
+        );
+        return Object.keys(next).length === Object.keys(previous).length
+          ? previous
+          : next;
+      });
     }
-  }, [documents, activeId]);
+  }, [documents, activeId, agentMessagesByScope]);
 
   const activeDoc = documents.find((d) => d.id === activeId) || null;
   const agentScopeKey =
@@ -404,6 +429,16 @@ export default function App() {
               );
         const res = await api.sendMessage(requestMode, payload);
         if (!isCurrentRequest()) return;
+        const quizId =
+          requestMode === "agent" && typeof res.quiz?.quiz_id === "string"
+            ? res.quiz.quiz_id
+            : null;
+        if (quizId) {
+          setQuizStates((previous) => ({
+            ...previous,
+            [quizId]: { quiz: res.quiz, answers: {}, submitted: false },
+          }));
+        }
         updateConversation((m) => [
           ...m,
           {
@@ -411,6 +446,7 @@ export default function App() {
             text: res.answer,
             sources: requestMode === "normal" ? res.sources : [],
           },
+          ...(quizId ? [{ role: "quiz", quizId }] : []),
         ]);
       } catch (err) {
         if (!isCurrentRequest()) return;
@@ -426,10 +462,49 @@ export default function App() {
     [activeDoc, agentMessagesByScope, chatMode, sending, topK]
   );
 
+  const updateQuizSelection = useCallback((quizId, questionId, choiceId) => {
+    setQuizStates((previous) => {
+      const state = previous[quizId];
+      if (!state || state.submitted) return previous;
+      return {
+        ...previous,
+        [quizId]: {
+          ...state,
+          answers: updateQuizAnswer(
+            state.quiz,
+            state.answers,
+            questionId,
+            choiceId
+          ),
+        },
+      };
+    });
+  }, []);
+
+  const submitQuiz = useCallback((quizId) => {
+    setQuizStates((previous) => {
+      const state = previous[quizId];
+      const submitted = submitQuizState(state);
+      return submitted === state
+        ? previous
+        : { ...previous, [quizId]: submitted };
+    });
+  }, []);
+
   const clearConversation = useCallback(async () => {
     if (chatMode === "agent") {
       agentRequestRef.current++;
       setSending(false);
+      const quizIds = (agentMessagesByScope[agentScopeKey] || [])
+        .filter((message) => message.role === "quiz")
+        .map((message) => message.quizId);
+      if (quizIds.length) {
+        setQuizStates((previous) => {
+          const next = { ...previous };
+          quizIds.forEach((id) => delete next[id]);
+          return next;
+        });
+      }
       setAgentMessagesByScope((previous) => ({
         ...previous,
         [agentScopeKey]: [],
@@ -468,7 +543,7 @@ export default function App() {
     setMessages([]);
     setSending(false);
     setClearing(false);
-  }, [agentScopeKey, chatMode]);
+  }, [agentMessagesByScope, agentScopeKey, chatMode]);
 
   const changeChatMode = useCallback((mode) => {
     if (mode === "normal" || mode === "agent") setChatMode(mode);
@@ -586,6 +661,9 @@ export default function App() {
               sending={sending}
               historyLoading={chatMode === "normal" && historyLoading}
               mode={chatMode}
+              quizStates={quizStates}
+              onQuizAnswerChange={updateQuizSelection}
+              onQuizSubmit={submitQuiz}
               onModeChange={changeChatMode}
               onAsk={ask}
               onClear={clearConversation}
