@@ -9,7 +9,8 @@
     "preview": "vite preview",
     "test:markdown": "node tests/markdown-rendering.test.js",
     "test:chat-mode": "node tests/chat-mode.test.js",
-    "test:frontend": "npm run test:markdown && npm run test:chat-mode"
+    "test:agent-persistence": "node tests/agent-persistence.test.js",
+    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence"
   },
   "dependencies": {
     "react": "^18.3.1",

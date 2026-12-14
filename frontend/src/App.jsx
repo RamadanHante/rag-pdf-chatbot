@@ -5,6 +5,10 @@ import DocumentsPage from "./pages/DocumentsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import AboutPage from "./pages/AboutPage.jsx";
 import * as api from "./api.js";
+import {
+  readAgentConversations,
+  writeAgentConversations,
+} from "./agentConversationStorage.js";
 
 const newSessionId = () =>
   (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
@@ -50,7 +54,9 @@ export default function App() {
   const [uploads, setUploads] = useState([]); // in-flight / failed uploads
   const [messages, setMessages] = useState([]);
   const [chatMode, setChatMode] = useState("normal");
-  const [agentMessagesByScope, setAgentMessagesByScope] = useState({});
+  const [agentMessagesByScope, setAgentMessagesByScope] = useState(
+    readAgentConversations
+  );
   const [sessionId, setSessionId] = useState(() => readSessionMap()[read("activeDocId", "")] || "");
   const [topK, setTopK] = useState(Number(read("topK", "0")) || 0); // 0 = server default
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -72,6 +78,10 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
     write("theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    writeAgentConversations(agentMessagesByScope);
+  }, [agentMessagesByScope]);
 
   // ---- health ----
   useEffect(() => {
