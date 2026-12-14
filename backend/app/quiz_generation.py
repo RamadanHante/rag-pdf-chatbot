@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_core.tools import tool
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from . import rag
 from .config import settings
@@ -319,16 +319,52 @@ def _message_text(content: object) -> str:
     return ""
 
 
-def _parse_json_response(content: object, model_type: type[BaseModel]) -> BaseModel:
+def _parse_json_response(
+    content: object, model_type: type[BaseModel], *, phase: str = "response"
+) -> BaseModel:
     text = _message_text(content)
     if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE).strip()
+        fence = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", text, flags=re.IGNORECASE)
+        if fence:
+            text = fence.group(1).strip()
+    if not text:
+        log.warning(
+            "Quiz response empty (phase=%s, expected=%s, content_type=%s)",
+            phase, model_type.__name__, type(content).__name__,
+        )
+        raise QuizGenerationError("Gemini returned an empty quiz response.", "empty_response")
     try:
-        return model_type.model_validate_json(text)
-    except Exception as exc:
-        log.warning("Quiz response was malformed (expected=%s)", model_type.__name__)
+        payload = json.loads(text)
+    except json.JSONDecodeError as exc:
+        log.warning(
+            "Quiz response JSON syntax error (phase=%s, expected=%s, chars=%s, line=%s, column=%s)",
+            phase, model_type.__name__, len(text), exc.lineno, exc.colno,
+        )
         raise QuizGenerationError(
-            "Gemini returned malformed quiz data.", "malformed_response"
+            "Gemini returned invalid JSON for the quiz.", "json_syntax"
+        ) from exc
+    try:
+        return model_type.model_validate(payload)
+    except ValidationError as exc:
+        # Log field paths and error codes only; never log generated or PDF text.
+        issues = [
+            {"path": ".".join(str(part) for part in item.get("loc", ())), "type": item.get("type")}
+            for item in exc.errors()[:8]
+        ]
+        log.warning(
+            "Quiz response schema mismatch (phase=%s, expected=%s, chars=%s, issues=%s)",
+            phase, model_type.__name__, len(text), json.dumps(issues, separators=(",", ":")),
+        )
+        raise QuizGenerationError(
+            "Gemini returned JSON that does not match the quiz schema.", "schema_validation"
+        ) from exc
+    except (TypeError, ValueError) as exc:
+        log.warning(
+            "Quiz response shape mismatch (phase=%s, expected=%s, actual=%s)",
+            phase, model_type.__name__, type(payload).__name__,
+        )
+        raise QuizGenerationError(
+            "Gemini returned a quiz response with the wrong structure.", "response_shape"
         ) from exc
 
 
@@ -396,6 +432,11 @@ def _validate_draft(
     prompts = [re.sub(r"\W+", " ", question.prompt.casefold()).strip() for question in draft.questions]
     if len(set(prompts)) != len(prompts):
         raise QuizGenerationError("Gemini returned duplicate quiz questions.", "validation")
+    missing_types = set(question_types) - {question.type for question in draft.questions}
+    if missing_types:
+        raise QuizGenerationError(
+            "Gemini omitted one or more requested question types.", "validation"
+        )
     for question in draft.questions:
         if question.type not in question_types:
             raise QuizGenerationError(
@@ -531,31 +572,75 @@ async def _generate_quiz_payload(
         message = "Gemini timed out while generating the quiz." if category == "timeout" else "Gemini could not generate the quiz."
         raise QuizGenerationError(message, category) from exc
 
-    draft = _parse_json_response(getattr(generated, "content", generated), QuizDraft)
-    assert isinstance(draft, QuizDraft)
-    _validate_draft(
-        draft,
-        question_count=question_count,
-        question_types=question_types,
-        evidence_ids=set(evidence_by_id),
-        source_type=source_type,
+    generation_request = _build_generation_request(
+        subject, question_count, difficulty, question_types, source_type,
+        doc["name"] if doc else None, evidence,
     )
+    draft_content = getattr(generated, "content", generated)
+    draft: QuizDraft | None = None
+    for attempt in range(2):
+        try:
+            parsed = _parse_json_response(draft_content, QuizDraft, phase="generation")
+            assert isinstance(parsed, QuizDraft)
+            _validate_draft(
+                parsed,
+                question_count=question_count,
+                question_types=question_types,
+                evidence_ids=set(evidence_by_id),
+                source_type=source_type,
+            )
+            draft = parsed
+            break
+        except QuizGenerationError as exc:
+            if attempt == 1 or exc.category not in {
+                "json_syntax", "schema_validation", "response_shape", "empty_response", "validation"
+            }:
+                log.error("Quiz generation failed after bounded repair (category=%s)", exc.category)
+                raise QuizGenerationError(
+                    "Gemini could not produce a valid quiz after one repair attempt.",
+                    "repair_failed",
+                ) from exc
+            log.warning(
+                "Retrying malformed quiz generation once (category=%s, expected=QuizDraft)",
+                exc.category,
+            )
+            try:
+                repaired = await model.ainvoke(
+                    [
+                        SystemMessage(content=(
+                            GENERATION_SYSTEM_PROMPT
+                            + "\nRepair the previous response. Return only one valid JSON object "
+                            "matching the schema exactly; do not add Markdown or commentary."
+                        )),
+                        HumanMessage(content=json.dumps({
+                            "original_request": json.loads(generation_request),
+                            "previous_output": _message_text(draft_content),
+                            "failure_category": exc.category,
+                            "required_fields": [
+                                "title", "questions", "type", "prompt", "choices", "correct_choice_ids",
+                                "explanation", "choice_explanations", "evidence_ids",
+                            ],
+                        }, ensure_ascii=False)),
+                    ]
+                )
+                draft_content = getattr(repaired, "content", repaired)
+            except Exception as repair_exc:
+                category = _model_error_category(repair_exc)
+                log.warning(
+                    "Quiz response repair call failed (category=%s, exception=%s)",
+                    category, type(repair_exc).__name__,
+                )
+                raise QuizGenerationError(
+                    "Gemini could not repair the quiz response. Please retry.", "repair_api"
+                ) from repair_exc
+    assert draft is not None
 
+    verification_request = _build_verification_request(
+        draft, source_type, evidence, subject, difficulty, question_types
+    )
     try:
         verification_response = await model.ainvoke(
-            [
-                SystemMessage(content=VERIFICATION_SYSTEM_PROMPT),
-                HumanMessage(
-                    content=_build_verification_request(
-                        draft,
-                        source_type,
-                        evidence,
-                        subject,
-                        difficulty,
-                        question_types,
-                    )
-                ),
-            ]
+            [SystemMessage(content=VERIFICATION_SYSTEM_PROMPT), HumanMessage(content=verification_request)]
         )
     except Exception as exc:
         category = _model_error_category(exc)
@@ -563,10 +648,51 @@ async def _generate_quiz_payload(
         message = "Gemini timed out while verifying the quiz." if category == "timeout" else "Gemini could not verify the quiz."
         raise QuizGenerationError(message, category) from exc
 
-    verification = _parse_json_response(
-        getattr(verification_response, "content", verification_response), QuizVerification
-    )
-    assert isinstance(verification, QuizVerification)
+    verification_content = getattr(verification_response, "content", verification_response)
+    verification: QuizVerification | None = None
+    for attempt in range(2):
+        try:
+            parsed = _parse_json_response(
+                verification_content, QuizVerification, phase="verification"
+            )
+            assert isinstance(parsed, QuizVerification)
+            verification = parsed
+            break
+        except QuizGenerationError as exc:
+            if attempt == 1 or exc.category not in {
+                "json_syntax", "schema_validation", "response_shape", "empty_response"
+            }:
+                log.error("Quiz verification failed after bounded repair (category=%s)", exc.category)
+                raise QuizGenerationError(
+                    "Gemini could not return valid answer verification after one repair attempt.",
+                    "repair_failed",
+                ) from exc
+            log.warning("Retrying malformed quiz verification once (category=%s)", exc.category)
+            try:
+                repaired = await model.ainvoke(
+                    [
+                        SystemMessage(content=(
+                            VERIFICATION_SYSTEM_PROMPT
+                            + "\nRepair the previous response. Return only the required JSON object."
+                        )),
+                        HumanMessage(content=json.dumps({
+                            "verification_request": json.loads(verification_request),
+                            "previous_output": _message_text(verification_content),
+                            "failure_category": exc.category,
+                        }, ensure_ascii=False)),
+                    ]
+                )
+                verification_content = getattr(repaired, "content", repaired)
+            except Exception as repair_exc:
+                category = _model_error_category(repair_exc)
+                log.warning(
+                    "Quiz verification repair call failed (category=%s, exception=%s)",
+                    category, type(repair_exc).__name__,
+                )
+                raise QuizGenerationError(
+                    "Gemini could not repair answer verification. Please retry.", "repair_api"
+                ) from repair_exc
+    assert verification is not None
     if not verification.verified or len(verification.checks) != len(draft.questions):
         log.warning("Quiz answer verification rejected the generated questions")
         raise QuizGenerationError(

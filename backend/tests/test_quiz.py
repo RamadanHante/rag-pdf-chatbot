@@ -32,6 +32,7 @@ from app.quiz_generation import (
     create_generate_quiz_tool,
     explicit_quiz_source,
     is_explicit_quiz_request,
+    _parse_json_response,
 )
 from app.rag_search import selected_document_scope
 
@@ -79,6 +80,26 @@ def _verification(correct_choice_ids=None):
             ],
         }
     )
+
+
+def _mixed_five_question_draft():
+    questions = []
+    types = ["single_select", "multiple_select", "true_false", "single_select", "multiple_select"]
+    for index, question_type in enumerate(types, start=1):
+        question = _question(question_type)
+        question["prompt"] = f"Python fact question {index}?"
+        questions.append(question)
+    return json.dumps({"title": "Python Quiz", "questions": questions})
+
+
+def _verification_for(count):
+    return json.dumps({
+        "verified": True,
+        "checks": [
+            {"question_index": index, "verified": True, "correct_choice_ids": ["A"]}
+            for index in range(1, count + 1)
+        ],
+    })
 
 
 class QueuedQuizModel:
@@ -494,16 +515,74 @@ class QuizToolTests(unittest.TestCase):
         with self.assertRaises(ValidationError):
             QuizQuestionDraft.model_validate(malformed)
 
-    def test_malformed_generation_and_failed_answer_verification_are_rejected(self):
-        malformed_model = QueuedQuizModel(["not json"])
+    def test_malformed_generation_is_repaired_once_before_validation(self):
+        malformed_model = QueuedQuizModel(["not json", _draft(), _verification()])
         tool = self._tool(malformed_model)
-        with selected_document_scope(None), self.assertRaises(QuizGenerationError):
-            asyncio.run(
+        with selected_document_scope(None):
+            raw = asyncio.run(
                 tool.ainvoke(
                     {"subject": "Python", "question_count": 1, "knowledge_source": "general"}
                 )
             )
+        self.assertEqual(QuizPayload.model_validate_json(raw).question_count, 1)
+        self.assertEqual(len(malformed_model.seen_messages), 3)
+        self.assertIn("Repair the previous response", malformed_model.seen_messages[1][0].content)
 
+    def test_failed_repair_returns_a_clear_final_category(self):
+        model = QueuedQuizModel(["not json", "still not json"])
+        tool = self._tool(model)
+        with selected_document_scope(None), self.assertRaises(QuizGenerationError) as caught:
+            asyncio.run(tool.ainvoke({"subject": "Python", "question_count": 1, "knowledge_source": "general"}))
+        self.assertEqual(caught.exception.category, "repair_failed")
+        self.assertIn("one repair attempt", str(caught.exception))
+        self.assertEqual(len(model.seen_messages), 2)
+
+    def test_malformed_verification_is_repaired_once(self):
+        model = QueuedQuizModel([_draft(), "not json", _verification()])
+        tool = self._tool(model)
+        with selected_document_scope(None):
+            raw = asyncio.run(tool.ainvoke({
+                "subject": "Python", "question_count": 1, "knowledge_source": "general"
+            }))
+        self.assertEqual(QuizPayload.model_validate_json(raw).question_count, 1)
+        self.assertIn("Repair the previous response", model.seen_messages[2][0].content)
+
+    def test_parse_errors_distinguish_json_from_schema_failures(self):
+        with self.assertRaises(QuizGenerationError) as malformed:
+            _parse_json_response("not json", QuizDraft, phase="generation")
+        self.assertEqual(malformed.exception.category, "json_syntax")
+
+        bad_option_count = _question("true_false")
+        bad_option_count["choices"].append({"id": "C", "text": "Maybe"})
+        bad_option_count["choice_explanations"]["C"] = "This should not be an option."
+        for payload in (
+            {"title": "Missing questions"},
+            {"title": "Bad type", "questions": [{**_question(), "type": "essay"}]},
+            {"title": "Bad answer", "questions": [_question(correct_choice_ids=["Z"])]},
+            {"title": "Bad options", "questions": [bad_option_count]},
+        ):
+            with self.subTest(payload=payload), self.assertRaises(QuizGenerationError) as schema_error:
+                _parse_json_response(json.dumps(payload), QuizDraft, phase="generation")
+            self.assertEqual(schema_error.exception.category, "schema_validation")
+
+    def test_five_question_request_includes_each_requested_type(self):
+        model = QueuedQuizModel([_mixed_five_question_draft(), _verification_for(5)])
+        tool = self._tool(model)
+        with selected_document_scope(None):
+            raw = asyncio.run(tool.ainvoke({
+                "subject": "Python",
+                "question_count": 5,
+                "question_types": ["single_select", "multiple_select", "true_false"],
+                "knowledge_source": "general",
+            }))
+        quiz = QuizPayload.model_validate_json(raw)
+        self.assertEqual(quiz.question_count, 5)
+        self.assertEqual(
+            {question.type for question in quiz.questions},
+            {"single_select", "multiple_select", "true_false"},
+        )
+
+    def test_failed_answer_verification_is_rejected(self):
         mismatch_model = QueuedQuizModel([_draft(), _verification(["B"])])
         tool = self._tool(mismatch_model)
         with selected_document_scope(None), self.assertRaises(QuizGenerationError):
