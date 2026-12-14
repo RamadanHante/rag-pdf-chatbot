@@ -5,14 +5,14 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import ValidationError
 
@@ -35,6 +35,8 @@ from app.quiz_generation import (
     explicit_quiz_source,
     is_explicit_quiz_request,
     _parse_json_response,
+    _gemini_provider_schema,
+    _sanitize_gemini_json_schema,
 )
 from app.rag_search import selected_document_scope
 
@@ -117,6 +119,8 @@ class QueuedQuizModel:
     async def ainvoke(self, messages):
         self.seen_messages.append(messages)
         response = next(self.responses)
+        if isinstance(response, BaseException):
+            raise response
         if isinstance(response, (dict, AIMessage)):
             return response
         return AIMessage(content=response)
@@ -129,6 +133,11 @@ class QueuedAgentModel:
         self.bound_tool_names = []
         self.bound_tools = []
         self.tool_choices = []
+        self.structured_schemas = []
+
+    def with_structured_output(self, schema, *, method, include_raw):
+        self.structured_schemas.append((schema, method, include_raw))
+        return self
 
     def bind_tools(self, tools, *, tool_choice=None, **_kwargs):
         self.bound_tools = list(tools)
@@ -173,12 +182,140 @@ class QuizToolTests(unittest.TestCase):
         store_provider.assert_not_called()
         self.assertEqual(len(model.seen_messages), 2)
         self.assertEqual(
-            model.structured_schemas,
-            [
-                (QuizDraft, "json_schema", True),
-                (QuizVerification, "json_schema", True),
-            ],
+            [(method, include_raw) for _, method, include_raw in model.structured_schemas],
+            [("json_schema", True), ("json_schema", True)],
         )
+        self.assertEqual(model.structured_schemas[0][0], _gemini_provider_schema(QuizDraft))
+        self.assertEqual(model.structured_schemas[1][0], _gemini_provider_schema(QuizVerification))
+
+    def test_gemini_schema_sanitization_is_recursive_and_preserves_supported_structure(self):
+        schema = {
+            "type": "object",
+            "properties": {
+                # A property name matching a removed keyword must remain a property.
+                "pattern": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 3,
+                    "items": {
+                        "anyOf": [
+                            {"type": "string", "pattern": "^[A-F]$", "minLength": 1, "maxLength": 1},
+                            {
+                                "type": "object",
+                                "minProperties": 1,
+                                "maxProperties": 2,
+                                "properties": {
+                                    "answer": {"type": "string", "maxLength": 20},
+                                },
+                                "required": ["answer"],
+                                "additionalProperties": False,
+                            },
+                        ],
+                    },
+                },
+            },
+            "required": ["pattern"],
+            "additionalProperties": False,
+        }
+
+        sanitized = _sanitize_gemini_json_schema(schema)
+        self.assertIn("pattern", sanitized["properties"])
+        array_schema = sanitized["properties"]["pattern"]
+        self.assertEqual((array_schema["minItems"], array_schema["maxItems"]), (1, 3))
+        string_schema, object_schema = array_schema["items"]["anyOf"]
+        self.assertEqual(string_schema, {"type": "string"})
+        self.assertNotIn("minProperties", object_schema)
+        self.assertNotIn("maxProperties", object_schema)
+        self.assertNotIn("maxLength", object_schema["properties"]["answer"])
+        self.assertEqual(object_schema["required"], ["answer"])
+        self.assertIs(object_schema["additionalProperties"], False)
+        self.assertEqual(sanitized["required"], ["pattern"])
+
+        # The actual Pydantic schema has nested $defs; constraints there are
+        # sanitized too before LangChain passes it to Gemini.
+        provider_schema = _gemini_provider_schema(QuizDraft)
+        choice_schema = provider_schema["$defs"]["QuizChoice"]["properties"]["id"]
+        self.assertNotIn("pattern", choice_schema)
+        self.assertNotIn("maxLength", provider_schema["properties"]["title"])
+
+    def test_original_pydantic_constraints_still_reject_invalid_structured_data(self):
+        invalid_question = _question()
+        invalid_question["choices"][0]["id"] = "Z"
+        invalid_payload = {"title": "Practice Quiz", "questions": [invalid_question]}
+        with self.assertRaises(ValidationError):
+            QuizDraft.model_validate(invalid_payload)
+        with self.assertRaises(QuizGenerationError) as caught:
+            _parse_json_response(
+                {
+                    "raw": AIMessage(content="private raw response"),
+                    "parsed": invalid_payload,
+                    "parsing_error": None,
+                },
+                QuizDraft,
+                phase="generation",
+            )
+        self.assertEqual(caught.exception.category, "schema_validation")
+
+    def test_installed_langchain_dict_schema_returns_a_validated_structured_result(self):
+        model = ChatGoogleGenerativeAI(
+            model="gemini-3.5-flash-lite",
+            api_key="unit-test-placeholder",
+            vertexai=False,
+        )
+        provider_schema = _gemini_provider_schema(QuizDraft)
+        prepared = model._prepare_request(
+            [HumanMessage(content="schema smoke test")],
+            response_mime_type="application/json",
+            response_json_schema=provider_schema,
+        )
+        self.assertEqual(prepared["config"].response_json_schema, provider_schema)
+
+        structured_model = model.with_structured_output(
+            provider_schema,
+            method="json_schema",
+            include_raw=True,
+        )
+        with patch.object(
+            ChatGoogleGenerativeAI,
+            "ainvoke",
+            new=AsyncMock(return_value=AIMessage(content=_draft())),
+        ):
+            response = asyncio.run(
+                structured_model.ainvoke([HumanMessage(content="Return a quiz")])
+            )
+
+        self.assertIsNone(response["parsing_error"])
+        self.assertIsInstance(response["parsed"], dict)
+        parsed = _parse_json_response(response, QuizDraft, phase="generation")
+        self.assertIsInstance(parsed, QuizDraft)
+        self.assertEqual(parsed.title, "Practice Quiz")
+
+    def test_provider_error_logs_safe_status_and_redacted_message(self):
+        class ProviderError(Exception):
+            code = 400
+            message = (
+                "INVALID_ARGUMENT: unsupported schema keyword maxLength; "
+                "api_key=AIza123456789012345678901234; 'PRIVATE PDF CONTENT'"
+            )
+
+        model = QueuedQuizModel([ProviderError("do not log this exception text")])
+        tool = self._tool(model)
+        with (
+            selected_document_scope(None),
+            self.assertLogs("rag.agent.quiz", level="WARNING") as logs,
+            self.assertRaises(QuizGenerationError) as caught,
+        ):
+            asyncio.run(tool.ainvoke({
+                "subject": "Python", "question_count": 1, "knowledge_source": "general"
+            }))
+        output = "\n".join(logs.output)
+        self.assertEqual(caught.exception.category, "model_api")
+        self.assertIn("provider_status=400", output)
+        self.assertIn("unsupported schema keyword maxLength", output)
+        self.assertNotIn("AIza123456789012345678901234", output)
+        self.assertNotIn("PRIVATE PDF CONTENT", output)
+        self.assertNotIn("do not log this exception text", output)
+        self.assertEqual(len(model.seen_messages), 1)
 
     def test_native_structured_results_are_accepted_and_validated(self):
         draft = QuizDraft.model_validate_json(_draft())
@@ -203,6 +340,18 @@ class QuizToolTests(unittest.TestCase):
             phase="generation",
         )
         self.assertEqual(parsed_dict.title, "Practice Quiz")
+
+        structured_dict = _parse_json_response(
+            {
+                "raw": AIMessage(content="private raw response"),
+                "parsed": json.loads(_draft()),
+                "parsing_error": None,
+            },
+            QuizDraft,
+            phase="generation",
+        )
+        self.assertIsInstance(structured_dict, QuizDraft)
+        self.assertEqual(structured_dict.questions[0].choices[0].id, "A")
 
     def test_pdf_quiz_reuses_scoped_rag_retrieval_and_server_citations(self):
         model = QueuedQuizModel(

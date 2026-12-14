@@ -6,7 +6,7 @@ import re
 import uuid
 from typing import TYPE_CHECKING, Any, Callable, Literal, Optional
 
-from langchain_core.messages import HumanMessage, SystemMessage
+from langchain_core.messages import BaseMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -28,6 +28,9 @@ MAX_QUESTIONS = 10
 MAX_EVIDENCE_CHUNKS = 8
 MAX_EVIDENCE_CHARS = 1200
 QUIZ_TOOL_ERROR_PREFIX = "__QUIZ_TOOL_ERROR__:"
+_UNSUPPORTED_GEMINI_SCHEMA_KEYWORDS = frozenset(
+    {"pattern", "minLength", "maxLength", "minProperties", "maxProperties"}
+)
 
 _QUIZ_ACTION = re.compile(
     r"\b(?:generate|create|make|build|prepare|give|get|write|start|want|need|would\s+like)\b",
@@ -343,6 +346,8 @@ def _parse_json_response(
     content, _raw_content = _structured_response_parts(
         content, phase=phase, expected=model_type.__name__
     )
+    if isinstance(content, BaseMessage):
+        content = content.content
     if isinstance(content, model_type):
         return content
     if isinstance(content, BaseModel):
@@ -406,6 +411,96 @@ def _parse_json_response(
         raise QuizGenerationError(
             "Gemini returned a quiz response with the wrong structure.", "response_shape"
         ) from exc
+
+
+def _sanitize_gemini_json_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Remove JSON Schema keywords unsupported by Gemini's response_json_schema.
+
+    This only prepares the provider-facing schema. The original Pydantic models
+    remain the authority for validating generated values in _parse_json_response.
+    """
+    schema_maps = ("properties", "$defs", "patternProperties", "dependentSchemas")
+    schema_values = (
+        "items", "additionalProperties", "not", "if", "then", "else",
+        "contains", "propertyNames", "unevaluatedItems", "unevaluatedProperties",
+        "contentSchema",
+    )
+    schema_lists = ("allOf", "anyOf", "oneOf", "prefixItems")
+
+    def sanitize(node: Any) -> Any:
+        if isinstance(node, list):
+            return [sanitize(item) for item in node]
+        if not isinstance(node, dict):
+            return node
+
+        result = {
+            key: value
+            for key, value in node.items()
+            if key not in _UNSUPPORTED_GEMINI_SCHEMA_KEYWORDS
+        }
+        for key in schema_maps:
+            value = result.get(key)
+            if isinstance(value, dict):
+                # Preserve map keys: a field itself may be named "pattern".
+                result[key] = {name: sanitize(child) for name, child in value.items()}
+        for key in schema_values:
+            value = result.get(key)
+            if isinstance(value, (dict, list)):
+                result[key] = sanitize(value)
+        for key in schema_lists:
+            value = result.get(key)
+            if isinstance(value, list):
+                result[key] = [sanitize(child) for child in value]
+        return result
+
+    return sanitize(schema)
+
+
+def _gemini_provider_schema(model_type: type[BaseModel]) -> dict[str, Any]:
+    """Build a Gemini-compatible schema while retaining Pydantic validation."""
+    return _sanitize_gemini_json_schema(model_type.model_json_schema())
+
+
+def _safe_provider_error_details(exc: Exception) -> tuple[str, str]:
+    """Extract brief provider metadata without logging exception/request bodies."""
+    current: BaseException | None = exc
+    status = "unknown"
+    message = ""
+    for _ in range(4):
+        if current is None:
+            break
+        if status == "unknown":
+            for attribute in ("status_code", "code", "status"):
+                value = getattr(current, attribute, None)
+                if isinstance(value, (int, str)) and str(value).strip():
+                    status = re.sub(r"[^A-Za-z0-9_. -]", "", str(value))[:32] or "unknown"
+                    break
+        candidate = getattr(current, "message", None)
+        if isinstance(candidate, str) and candidate.strip():
+            message = candidate.strip()
+            break
+        current = current.__cause__ or current.__context__
+
+    # Provider errors normally describe schema/request validation. Redact quoted
+    # values, credentials, and embedded JSON before logging any message text.
+    message = re.sub(r"(?s)(['\"]).*?\1", "[redacted]", message)
+    message = re.sub(
+        r"(?i)(api[_ -]?key|authorization|bearer)\s*[:=]\s*[^\s,;]+",
+        r"\1=[redacted]",
+        message,
+    )
+    message = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[redacted]", message)
+    message = re.sub(r"(?s)\{.*?\}", "[request details redacted]", message)
+    message = re.sub(r"\s+", " ", message).strip()[:240]
+    return status, message or "provider did not supply a safe message"
+
+
+def _log_provider_error(event: str, category: str, exc: Exception) -> None:
+    status, message = _safe_provider_error_details(exc)
+    log.warning(
+        "%s failed (category=%s, exception=%s, provider_status=%s, provider_message=%s)",
+        event, category, type(exc).__name__, status, message,
+    )
 
 
 def _model_error_category(exc: Exception) -> str:
@@ -591,7 +686,7 @@ async def _generate_quiz_payload(
 
     try:
         structured_generation_model = model.with_structured_output(
-            QuizDraft, method="json_schema", include_raw=True
+            _gemini_provider_schema(QuizDraft), method="json_schema", include_raw=True
         )
         generated = await structured_generation_model.ainvoke(
             [
@@ -611,7 +706,7 @@ async def _generate_quiz_payload(
         )
     except Exception as exc:
         category = _model_error_category(exc)
-        log.warning("Quiz generation model call failed (category=%s, exception=%s)", category, type(exc).__name__)
+        _log_provider_error("Quiz generation model call", category, exc)
         message = "Gemini timed out while generating the quiz." if category == "timeout" else "Gemini could not generate the quiz."
         raise QuizGenerationError(message, category) from exc
 
@@ -673,10 +768,7 @@ async def _generate_quiz_payload(
                 draft_content = repaired
             except Exception as repair_exc:
                 category = _model_error_category(repair_exc)
-                log.warning(
-                    "Quiz response repair call failed (category=%s, exception=%s)",
-                    category, type(repair_exc).__name__,
-                )
+                _log_provider_error("Quiz response repair call", category, repair_exc)
                 raise QuizGenerationError(
                     "Gemini could not repair the quiz response. Please retry.", "repair_api"
                 ) from repair_exc
@@ -687,14 +779,14 @@ async def _generate_quiz_payload(
     )
     try:
         structured_verification_model = model.with_structured_output(
-            QuizVerification, method="json_schema", include_raw=True
+            _gemini_provider_schema(QuizVerification), method="json_schema", include_raw=True
         )
         verification_response = await structured_verification_model.ainvoke(
             [SystemMessage(content=VERIFICATION_SYSTEM_PROMPT), HumanMessage(content=verification_request)]
         )
     except Exception as exc:
         category = _model_error_category(exc)
-        log.warning("Quiz verification call failed (category=%s, exception=%s)", category, type(exc).__name__)
+        _log_provider_error("Quiz verification call", category, exc)
         message = "Gemini timed out while verifying the quiz." if category == "timeout" else "Gemini could not verify the quiz."
         raise QuizGenerationError(message, category) from exc
 
@@ -739,10 +831,7 @@ async def _generate_quiz_payload(
                 verification_content = repaired
             except Exception as repair_exc:
                 category = _model_error_category(repair_exc)
-                log.warning(
-                    "Quiz verification repair call failed (category=%s, exception=%s)",
-                    category, type(repair_exc).__name__,
-                )
+                _log_provider_error("Quiz verification repair call", category, repair_exc)
                 raise QuizGenerationError(
                     "Gemini could not repair answer verification. Please retry.", "repair_api"
                 ) from repair_exc
