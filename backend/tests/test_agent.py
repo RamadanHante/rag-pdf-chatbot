@@ -22,6 +22,7 @@ from app.agent_controller import (
     AgentConfigurationError,
     AgentController,
     AgentExecutionError,
+    AgentRunResult,
     SYSTEM_PROMPT,
     ToolRegistry,
     agent_registry,
@@ -433,10 +434,10 @@ class AgentRouteTests(unittest.TestCase):
 
     def test_agent_endpoint_returns_the_existing_answer_shape(self):
         class FakeController:
-            async def run(self, question, history):
+            async def run_with_result(self, question, history):
                 self.question = question
                 self.history = history
-                return "Agent answer"
+                return AgentRunResult("Agent answer")
 
         controller = FakeController()
         app = FastAPI()
@@ -454,6 +455,51 @@ class AgentRouteTests(unittest.TestCase):
         self.assertEqual(response.json(), {"answer": "Agent answer"})
         self.assertEqual(controller.question, "Question")
         self.assertEqual(controller.history, [{"role": "user", "content": "Earlier question"}])
+
+    def test_agent_endpoint_includes_validated_quiz_only_when_available(self):
+        quiz = {
+            "quiz_id": "quiz-1",
+            "title": "Python Basics",
+            "subject": "Python",
+            "difficulty": "easy",
+            "question_count": 1,
+            "source_type": "general",
+            "questions": [
+                {
+                    "id": "q1",
+                    "type": "single_select",
+                    "prompt": "Which option is correct?",
+                    "choices": [
+                        {"id": "A", "text": "Correct"},
+                        {"id": "B", "text": "Incorrect"},
+                    ],
+                    "correct_choice_ids": ["A"],
+                    "explanation": "The first option is correct.",
+                    "choice_explanations": {
+                        "A": "It is correct.",
+                        "B": "It is incorrect.",
+                    },
+                    "sources": [],
+                }
+            ],
+        }
+
+        class FakeController:
+            async def run_with_result(self, _question, _history):
+                return AgentRunResult("Interactive quiz ready.", quiz)
+
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch("app.routes.get_agent_controller", return_value=FakeController()):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "Make a Python quiz"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["answer"], "Interactive quiz ready.")
+        self.assertEqual(response.json()["quiz"]["question_count"], 1)
+        self.assertEqual(response.json()["quiz"]["questions"][0]["correct_choice_ids"], ["A"])
 
     def test_agent_endpoint_uses_agent_prompt_not_chat_context_prompt(self):
         answer = "Python is a general-purpose programming language used for many tasks."
