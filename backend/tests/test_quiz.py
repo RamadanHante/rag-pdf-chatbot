@@ -26,9 +26,11 @@ from app import rag, routes
 from app.config import settings
 from app.quiz_generation import (
     QuizGenerationError,
+    QuizDraft,
     QuizQuestionDraft,
     QuizToolInput,
     QuizPayload,
+    QuizVerification,
     create_generate_quiz_tool,
     explicit_quiz_source,
     is_explicit_quiz_request,
@@ -106,10 +108,17 @@ class QueuedQuizModel:
     def __init__(self, responses):
         self.responses = iter(responses)
         self.seen_messages = []
+        self.structured_schemas = []
+
+    def with_structured_output(self, schema, *, method, include_raw):
+        self.structured_schemas.append((schema, method, include_raw))
+        return self
 
     async def ainvoke(self, messages):
         self.seen_messages.append(messages)
         response = next(self.responses)
+        if isinstance(response, (dict, AIMessage)):
+            return response
         return AIMessage(content=response)
 
 
@@ -163,6 +172,37 @@ class QuizToolTests(unittest.TestCase):
         self.assertEqual(quiz.questions[0].sources, [])
         store_provider.assert_not_called()
         self.assertEqual(len(model.seen_messages), 2)
+        self.assertEqual(
+            model.structured_schemas,
+            [
+                (QuizDraft, "json_schema", True),
+                (QuizVerification, "json_schema", True),
+            ],
+        )
+
+    def test_native_structured_results_are_accepted_and_validated(self):
+        draft = QuizDraft.model_validate_json(_draft())
+        with self.assertLogs("rag.agent.quiz", level="WARNING") as logs:
+            parsed = _parse_json_response(
+                {
+                    "raw": AIMessage(content="PRIVATE RAW OUTPUT"),
+                    "parsed": draft,
+                    "parsing_error": ValueError("private parser detail"),
+                },
+                QuizDraft,
+                phase="generation",
+            )
+        self.assertEqual(parsed.title, "Practice Quiz")
+        self.assertIn("exception=ValueError", "\n".join(logs.output))
+        self.assertNotIn("PRIVATE RAW OUTPUT", "\n".join(logs.output))
+        self.assertNotIn("private parser detail", "\n".join(logs.output))
+
+        parsed_dict = _parse_json_response(
+            {"title": "Practice Quiz", "questions": [draft.questions[0].model_dump()]},
+            QuizDraft,
+            phase="generation",
+        )
+        self.assertEqual(parsed_dict.title, "Practice Quiz")
 
     def test_pdf_quiz_reuses_scoped_rag_retrieval_and_server_citations(self):
         model = QueuedQuizModel(
@@ -516,9 +556,17 @@ class QuizToolTests(unittest.TestCase):
             QuizQuestionDraft.model_validate(malformed)
 
     def test_malformed_generation_is_repaired_once_before_validation(self):
-        malformed_model = QueuedQuizModel(["not json", _draft(), _verification()])
+        malformed_model = QueuedQuizModel([
+            {
+                "raw": AIMessage(content="PRIVATE INVALID RESPONSE"),
+                "parsed": None,
+                "parsing_error": ValueError("private parser details"),
+            },
+            _draft(),
+            _verification(),
+        ])
         tool = self._tool(malformed_model)
-        with selected_document_scope(None):
+        with selected_document_scope(None), self.assertLogs("rag.agent.quiz", level="WARNING") as logs:
             raw = asyncio.run(
                 tool.ainvoke(
                     {"subject": "Python", "question_count": 1, "knowledge_source": "general"}
@@ -527,6 +575,10 @@ class QuizToolTests(unittest.TestCase):
         self.assertEqual(QuizPayload.model_validate_json(raw).question_count, 1)
         self.assertEqual(len(malformed_model.seen_messages), 3)
         self.assertIn("Repair the previous response", malformed_model.seen_messages[1][0].content)
+        repair_context = malformed_model.seen_messages[1][1].content
+        self.assertIn('"previous_output": "PRIVATE INVALID RESPONSE"', repair_context)
+        self.assertNotIn('"raw"', repair_context)
+        self.assertNotIn("PRIVATE INVALID RESPONSE", "\n".join(logs.output))
 
     def test_failed_repair_returns_a_clear_final_category(self):
         model = QueuedQuizModel(["not json", "still not json"])
@@ -538,7 +590,15 @@ class QuizToolTests(unittest.TestCase):
         self.assertEqual(len(model.seen_messages), 2)
 
     def test_malformed_verification_is_repaired_once(self):
-        model = QueuedQuizModel([_draft(), "not json", _verification()])
+        model = QueuedQuizModel([
+            _draft(),
+            {
+                "raw": AIMessage(content="BAD VERIFICATION JSON"),
+                "parsed": None,
+                "parsing_error": ValueError("private verification parser detail"),
+            },
+            _verification(),
+        ])
         tool = self._tool(model)
         with selected_document_scope(None):
             raw = asyncio.run(tool.ainvoke({
@@ -546,10 +606,21 @@ class QuizToolTests(unittest.TestCase):
             }))
         self.assertEqual(QuizPayload.model_validate_json(raw).question_count, 1)
         self.assertIn("Repair the previous response", model.seen_messages[2][0].content)
+        repair_context = model.seen_messages[2][1].content
+        self.assertIn('"previous_output": "BAD VERIFICATION JSON"', repair_context)
+        self.assertNotIn('"raw"', repair_context)
 
     def test_parse_errors_distinguish_json_from_schema_failures(self):
         with self.assertRaises(QuizGenerationError) as malformed:
-            _parse_json_response("not json", QuizDraft, phase="generation")
+            _parse_json_response(
+                {
+                    "raw": AIMessage(content="not json"),
+                    "parsed": None,
+                    "parsing_error": ValueError("parser detail is deliberately not logged"),
+                },
+                QuizDraft,
+                phase="generation",
+            )
         self.assertEqual(malformed.exception.category, "json_syntax")
 
         bad_option_count = _question("true_false")

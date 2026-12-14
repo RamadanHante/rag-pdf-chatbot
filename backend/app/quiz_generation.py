@@ -319,9 +319,49 @@ def _message_text(content: object) -> str:
     return ""
 
 
+def _structured_response_parts(content: object, *, phase: str, expected: str) -> tuple[object, object]:
+    """Return parsed output and raw model content from LangChain include_raw results."""
+    if not isinstance(content, dict) or not {"raw", "parsed", "parsing_error"}.issubset(content):
+        return content, content
+
+    raw_message = content.get("raw")
+    raw_content = getattr(raw_message, "content", raw_message)
+    parsing_error = content.get("parsing_error")
+    if parsing_error is not None:
+        # Exception text can include model output; keep diagnostics metadata-only.
+        log.warning(
+            "LangChain structured output parsing failed (phase=%s, expected=%s, exception=%s)",
+            phase, expected, type(parsing_error).__name__,
+        )
+    parsed = content.get("parsed")
+    return (parsed if parsed is not None else raw_content), raw_content
+
+
 def _parse_json_response(
     content: object, model_type: type[BaseModel], *, phase: str = "response"
 ) -> BaseModel:
+    content, _raw_content = _structured_response_parts(
+        content, phase=phase, expected=model_type.__name__
+    )
+    if isinstance(content, model_type):
+        return content
+    if isinstance(content, BaseModel):
+        content = content.model_dump(mode="python")
+    if isinstance(content, dict):
+        try:
+            return model_type.model_validate(content)
+        except ValidationError as exc:
+            issues = [
+                {"path": ".".join(str(part) for part in item.get("loc", ())), "type": item.get("type")}
+                for item in exc.errors()[:8]
+            ]
+            log.warning(
+                "Structured quiz result schema mismatch (phase=%s, expected=%s, issues=%s)",
+                phase, model_type.__name__, json.dumps(issues, separators=(",", ":")),
+            )
+            raise QuizGenerationError(
+                "Gemini returned JSON that does not match the quiz schema.", "schema_validation"
+            ) from exc
     text = _message_text(content)
     if text.startswith("```"):
         fence = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", text, flags=re.IGNORECASE)
@@ -550,7 +590,10 @@ async def _generate_quiz_payload(
     model = model_provider()
 
     try:
-        generated = await model.ainvoke(
+        structured_generation_model = model.with_structured_output(
+            QuizDraft, method="json_schema", include_raw=True
+        )
+        generated = await structured_generation_model.ainvoke(
             [
                 SystemMessage(content=GENERATION_SYSTEM_PROMPT),
                 HumanMessage(
@@ -576,7 +619,7 @@ async def _generate_quiz_payload(
         subject, question_count, difficulty, question_types, source_type,
         doc["name"] if doc else None, evidence,
     )
-    draft_content = getattr(generated, "content", generated)
+    draft_content = generated
     draft: QuizDraft | None = None
     for attempt in range(2):
         try:
@@ -605,7 +648,7 @@ async def _generate_quiz_payload(
                 exc.category,
             )
             try:
-                repaired = await model.ainvoke(
+                repaired = await structured_generation_model.ainvoke(
                     [
                         SystemMessage(content=(
                             GENERATION_SYSTEM_PROMPT
@@ -614,7 +657,11 @@ async def _generate_quiz_payload(
                         )),
                         HumanMessage(content=json.dumps({
                             "original_request": json.loads(generation_request),
-                            "previous_output": _message_text(draft_content),
+                            "previous_output": _message_text(
+                                _structured_response_parts(
+                                    draft_content, phase="generation", expected="QuizDraft"
+                                )[1]
+                            ),
                             "failure_category": exc.category,
                             "required_fields": [
                                 "title", "questions", "type", "prompt", "choices", "correct_choice_ids",
@@ -623,7 +670,7 @@ async def _generate_quiz_payload(
                         }, ensure_ascii=False)),
                     ]
                 )
-                draft_content = getattr(repaired, "content", repaired)
+                draft_content = repaired
             except Exception as repair_exc:
                 category = _model_error_category(repair_exc)
                 log.warning(
@@ -639,7 +686,10 @@ async def _generate_quiz_payload(
         draft, source_type, evidence, subject, difficulty, question_types
     )
     try:
-        verification_response = await model.ainvoke(
+        structured_verification_model = model.with_structured_output(
+            QuizVerification, method="json_schema", include_raw=True
+        )
+        verification_response = await structured_verification_model.ainvoke(
             [SystemMessage(content=VERIFICATION_SYSTEM_PROMPT), HumanMessage(content=verification_request)]
         )
     except Exception as exc:
@@ -648,7 +698,7 @@ async def _generate_quiz_payload(
         message = "Gemini timed out while verifying the quiz." if category == "timeout" else "Gemini could not verify the quiz."
         raise QuizGenerationError(message, category) from exc
 
-    verification_content = getattr(verification_response, "content", verification_response)
+    verification_content = verification_response
     verification: QuizVerification | None = None
     for attempt in range(2):
         try:
@@ -669,7 +719,7 @@ async def _generate_quiz_payload(
                 ) from exc
             log.warning("Retrying malformed quiz verification once (category=%s)", exc.category)
             try:
-                repaired = await model.ainvoke(
+                repaired = await structured_verification_model.ainvoke(
                     [
                         SystemMessage(content=(
                             VERIFICATION_SYSTEM_PROMPT
@@ -677,12 +727,16 @@ async def _generate_quiz_payload(
                         )),
                         HumanMessage(content=json.dumps({
                             "verification_request": json.loads(verification_request),
-                            "previous_output": _message_text(verification_content),
+                            "previous_output": _message_text(
+                                _structured_response_parts(
+                                    verification_content, phase="verification", expected="QuizVerification"
+                                )[1]
+                            ),
                             "failure_category": exc.category,
                         }, ensure_ascii=False)),
                     ]
                 )
-                verification_content = getattr(repaired, "content", repaired)
+                verification_content = repaired
             except Exception as repair_exc:
                 category = _model_error_category(repair_exc)
                 log.warning(
