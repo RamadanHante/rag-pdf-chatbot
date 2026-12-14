@@ -1,41 +1,63 @@
 :root {
   --bg: #0b0b0d;
-  --surface: rgba(20,20,24,.78);
-  --surface-2: rgba(24,24,29,.82);
-  --surface-3: #222228;
+  --surface-base: rgba(20,20,24,.78);
+  --surface: var(--surface-base);
+  --surface-2-base: rgba(24,24,29,.82);
+  --surface-2: var(--surface-2-base);
+  --surface-3-base: #222228;
+  --surface-3: var(--surface-3-base);
   --text: #f5f5f7;
   --muted: #99a1b2;
   --subtle: #b0b3b8;
-  --border: #222228;
-  --border-strong: #2a2a32;
+  --border-base: #222228;
+  --border: var(--border-base);
+  --border-strong-base: #2a2a32;
+  --border-strong: var(--border-strong-base);
   --primary: #4353ff;
   --primary-hover: #818cf8;
   --cyan: #60a5fa;
   --good: #22c55e;
   --warn: #d7a64a;
   --bad: #ef7373;
-  --sidebar: #141417;
-  --nav-hover: #1d1d23;
-  --nav-active: #1c1c22;
-  --nav-active-border: #2a2a32;
-  --nav-glyph: #23232a;
+  --sidebar-base: #141417;
+  --sidebar: var(--sidebar-base);
+  --nav-hover-base: #1d1d23;
+  --nav-hover: var(--nav-hover-base);
+  --nav-active-base: #1c1c22;
+  --nav-active: var(--nav-active-base);
+  --nav-active-border-base: #2a2a32;
+  --nav-active-border: var(--nav-active-border-base);
+  --nav-glyph-base: #23232a;
+  --nav-glyph: var(--nav-glyph-base);
   --nav-glyph-text: #c9cbd5;
-  --nav-glyph-active: #302e48;
-  --selected: #242338;
-  --selected-border: #3b3858;
-  --pdf-surface: #222229;
-  --pdf-border: #32323b;
+  --nav-glyph-active-base: #302e48;
+  --nav-glyph-active: var(--nav-glyph-active-base);
+  --selected-base: #242338;
+  --selected: var(--selected-base);
+  --selected-border-base: #3b3858;
+  --selected-border: var(--selected-border-base);
+  --pdf-surface-base: #222229;
+  --pdf-surface: var(--pdf-surface-base);
+  --pdf-border-base: #32323b;
+  --pdf-border: var(--pdf-border-base);
   --pdf-text: #dcdce5;
-  --topbar: rgba(15,15,17,.96);
-  --user-bubble: #27283a;
-  --user-bubble-border: #37384f;
-  --source-surface: rgba(255,255,255,.018);
+  --topbar-base: rgba(15,15,17,.96);
+  --topbar: var(--topbar-base);
+  --user-bubble-base: #27283a;
+  --user-bubble: var(--user-bubble-base);
+  --user-bubble-border-base: #37384f;
+  --user-bubble-border: var(--user-bubble-border-base);
+  --source-surface-base: rgba(255,255,255,.018);
+  --source-surface: var(--source-surface-base);
   --source-text: #ced2dc;
   --source-accent: #60a5fa;
-  --error-surface: rgba(239,115,115,.08);
+  --error-surface-base: rgba(239,115,115,.08);
+  --error-surface: var(--error-surface-base);
   --error-text: #ffc2c2;
-  --empty-mark: #25243a;
-  --empty-mark-border: #393653;
+  --empty-mark-base: #25243a;
+  --empty-mark: var(--empty-mark-base);
+  --empty-mark-border-base: #393653;
+  --empty-mark-border: var(--empty-mark-border-base);
   --empty-mark-text: #b4b8ff;
   --suggestion-text: #d9ddea;
   --avatar-text: #cbd0df;
@@ -45,42 +67,64 @@
 
 :root[data-theme="light"] {
   --bg: #ffffff;
-  --surface: #ffffff;
-  --surface-2: #f9fafb;
-  --surface-3: #f1f5f9;
+  --surface-base: #ffffff;
+  --surface: var(--surface-base);
+  --surface-2-base: #f9fafb;
+  --surface-2: var(--surface-2-base);
+  --surface-3-base: #f1f5f9;
+  --surface-3: var(--surface-3-base);
   --text: #0f172a;
   --muted: #64748b;
   --subtle: #6b7280;
-  --border: #e2e8f0;
-  --border-strong: #e5e7eb;
+  --border-base: #e2e8f0;
+  --border: var(--border-base);
+  --border-strong-base: #e5e7eb;
+  --border-strong: var(--border-strong-base);
   --primary: #2563eb;
   --primary-hover: #4f46e5;
   --cyan: #2563eb;
   --good: #10b981;
   --warn: #a16207;
   --bad: #dc4c4c;
-  --sidebar: #f8fafc;
-  --nav-hover: #f1f5f9;
-  --nav-active: #eef2ff;
-  --nav-active-border: #c7d2fe;
-  --nav-glyph: #f1f5f9;
+  --sidebar-base: #f8fafc;
+  --sidebar: var(--sidebar-base);
+  --nav-hover-base: #f1f5f9;
+  --nav-hover: var(--nav-hover-base);
+  --nav-active-base: #eef2ff;
+  --nav-active: var(--nav-active-base);
+  --nav-active-border-base: #c7d2fe;
+  --nav-active-border: var(--nav-active-border-base);
+  --nav-glyph-base: #f1f5f9;
+  --nav-glyph: var(--nav-glyph-base);
   --nav-glyph-text: #64748b;
-  --nav-glyph-active: #e0e7ff;
-  --selected: #eef2ff;
-  --selected-border: #c7d2fe;
-  --pdf-surface: #f1f5f9;
-  --pdf-border: #e2e8f0;
+  --nav-glyph-active-base: #e0e7ff;
+  --nav-glyph-active: var(--nav-glyph-active-base);
+  --selected-base: #eef2ff;
+  --selected: var(--selected-base);
+  --selected-border-base: #c7d2fe;
+  --selected-border: var(--selected-border-base);
+  --pdf-surface-base: #f1f5f9;
+  --pdf-surface: var(--pdf-surface-base);
+  --pdf-border-base: #e2e8f0;
+  --pdf-border: var(--pdf-border-base);
   --pdf-text: #475569;
-  --topbar: rgba(248,250,252,.96);
-  --user-bubble: #2563eb;
-  --user-bubble-border: #2563eb;
-  --source-surface: #f8fafc;
+  --topbar-base: rgba(248,250,252,.96);
+  --topbar: var(--topbar-base);
+  --user-bubble-base: #2563eb;
+  --user-bubble: var(--user-bubble-base);
+  --user-bubble-border-base: #2563eb;
+  --user-bubble-border: var(--user-bubble-border-base);
+  --source-surface-base: #f8fafc;
+  --source-surface: var(--source-surface-base);
   --source-text: #334155;
   --source-accent: #2563eb;
-  --error-surface: #fff1f2;
+  --error-surface-base: #fff1f2;
+  --error-surface: var(--error-surface-base);
   --error-text: #9f1239;
-  --empty-mark: #eef2ff;
-  --empty-mark-border: #c7d2fe;
+  --empty-mark-base: #eef2ff;
+  --empty-mark: var(--empty-mark-base);
+  --empty-mark-border-base: #c7d2fe;
+  --empty-mark-border: var(--empty-mark-border-base);
   --empty-mark-text: #4f46e5;
   --suggestion-text: #334155;
   --avatar-text: #475569;
@@ -91,6 +135,31 @@
 
 :root:not([data-theme="light"]) {
   color-scheme: dark;
+}
+
+.app[data-component-color] {
+  --surface: color-mix(in srgb, var(--surface-base) 70%, var(--component-color) 30%);
+  --surface-2: color-mix(in srgb, var(--surface-2-base) 70%, var(--component-color) 30%);
+  --surface-3: color-mix(in srgb, var(--surface-3-base) 70%, var(--component-color) 30%);
+  --border: color-mix(in srgb, var(--border-base) 70%, var(--component-color) 30%);
+  --border-strong: color-mix(in srgb, var(--border-strong-base) 70%, var(--component-color) 30%);
+  --sidebar: color-mix(in srgb, var(--sidebar-base) 70%, var(--component-color) 30%);
+  --nav-hover: color-mix(in srgb, var(--nav-hover-base) 70%, var(--component-color) 30%);
+  --nav-active: color-mix(in srgb, var(--nav-active-base) 70%, var(--component-color) 30%);
+  --nav-active-border: color-mix(in srgb, var(--nav-active-border-base) 70%, var(--component-color) 30%);
+  --nav-glyph: color-mix(in srgb, var(--nav-glyph-base) 70%, var(--component-color) 30%);
+  --nav-glyph-active: color-mix(in srgb, var(--nav-glyph-active-base) 70%, var(--component-color) 30%);
+  --selected: color-mix(in srgb, var(--selected-base) 70%, var(--component-color) 30%);
+  --selected-border: color-mix(in srgb, var(--selected-border-base) 70%, var(--component-color) 30%);
+  --pdf-surface: color-mix(in srgb, var(--pdf-surface-base) 70%, var(--component-color) 30%);
+  --pdf-border: color-mix(in srgb, var(--pdf-border-base) 70%, var(--component-color) 30%);
+  --topbar: color-mix(in srgb, var(--topbar-base) 70%, var(--component-color) 30%);
+  --user-bubble: color-mix(in srgb, var(--user-bubble-base) 70%, var(--component-color) 30%);
+  --user-bubble-border: color-mix(in srgb, var(--user-bubble-border-base) 70%, var(--component-color) 30%);
+  --source-surface: color-mix(in srgb, var(--source-surface-base) 70%, var(--component-color) 30%);
+  --error-surface: color-mix(in srgb, var(--error-surface-base) 70%, var(--component-color) 30%);
+  --empty-mark: color-mix(in srgb, var(--empty-mark-base) 70%, var(--component-color) 30%);
+  --empty-mark-border: color-mix(in srgb, var(--empty-mark-border-base) 70%, var(--component-color) 30%);
 }
 
 * { box-sizing: border-box; }
@@ -280,7 +349,7 @@ button { cursor: pointer; }
   border-radius: 18px;
   overflow: hidden;
   background-color: var(--bg);
-  background-image: url("/images/documind-light-background3.jpg");
+  background-image: url("/images/LightMode/documind-light-background3.jpg");
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
@@ -406,6 +475,9 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   box-shadow: var(--shadow);
 }
 .card input[type=range] { width: 100%; margin: 16px 0 6px; accent-color: var(--primary); }
+.appearance-card { display: grid; gap: 20px; margin-bottom: 28px; }
+.appearance-mode h3 { margin: 0 0 10px; font-size: 14px; }
+.appearance-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
 .kv { width: 100%; border-collapse: collapse; }
 .kv td { padding: 12px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .kv tr:last-child td { border-bottom: 0; }
@@ -758,6 +830,118 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
 .theme-option.active { border: 1px solid var(--selected-border); background: var(--selected); }
 .theme-option:hover { background: var(--nav-hover); }
 :root[data-theme="light"] .brand-mark { box-shadow: 0 8px 20px rgba(37,99,235,.14); }
+
+:root[data-theme="light"] .sidebar {
+  position: relative;
+  isolation: isolate;
+}
+:root[data-theme="light"] .sidebar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-color: var(--component-color, transparent);
+  opacity: .3;
+  mix-blend-mode: multiply;
+  transition: background-color .7s ease;
+}
+:root[data-theme="light"] .sidebar > * {
+  position: relative;
+  z-index: 1;
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar {
+  border-right-color: color-mix(in srgb, #dbe7fb 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .new-chat {
+  background-color: color-mix(in srgb, rgba(255,255,255,.88) 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #bfdbfe 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .new-chat:hover:not(:disabled) {
+  background-color: color-mix(in srgb, #eff6ff 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #93c5fd 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .nav-item:hover {
+  background-color: color-mix(in srgb, #eff6ff 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .nav-item.active {
+  background-color: color-mix(in srgb, #dbeafe 70%, var(--component-color) 30%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #93c5fd 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .nav-glyph {
+  background-color: color-mix(in srgb, #eef5ff 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .nav-item.active .nav-glyph {
+  background-color: color-mix(in srgb, #bfdbfe 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .library-heading button {
+  border-color: color-mix(in srgb, #dbe7fb 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .library-heading button:hover {
+  background-color: color-mix(in srgb, #eff6ff 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #93c5fd 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .library-doc:hover {
+  background-color: color-mix(in srgb, #f0f6ff 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .library-doc.active {
+  background-color: color-mix(in srgb, #e8f1ff 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #bfdbfe 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .pdf-icon {
+  background-color: color-mix(in srgb, #f1f6ff 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #dbe7fb 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .library-doc.active .pdf-icon {
+  background-color: color-mix(in srgb, #dbeafe 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #93c5fd 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .empty-library {
+  background-color: color-mix(in srgb, rgba(255,255,255,.62) 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #bfdbfe 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .status {
+  border-top-color: color-mix(in srgb, #dbe7fb 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .theme-control {
+  background-color: color-mix(in srgb, rgba(255,255,255,.86) 70%, var(--component-color) 30%);
+  border-color: color-mix(in srgb, #dbe7fb 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .theme-option:hover {
+  background-color: color-mix(in srgb, #eff6ff 70%, var(--component-color) 30%);
+}
+:root[data-theme="light"] .app[data-component-color] .sidebar .theme-option.active {
+  background-color: color-mix(in srgb, #dbeafe 70%, var(--component-color) 30%);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, #bfdbfe 70%, var(--component-color) 30%);
+}
+.app[data-component-color] .sidebar,
+.app[data-component-color] .topbar,
+.app[data-component-color] .card,
+.app[data-component-color] .btn,
+.app[data-component-color] .new-chat,
+.app[data-component-color] .nav-item,
+.app[data-component-color] .library-doc,
+.app[data-component-color] .pdf-icon,
+.app[data-component-color] .empty-library,
+.app[data-component-color] .theme-control,
+.app[data-component-color] .theme-option,
+.app[data-component-color] .icon-btn,
+.app[data-component-color] .doc,
+.app[data-component-color] .upload,
+.app[data-component-color] .docbar select,
+.app[data-component-color] .mode-selector,
+.app[data-component-color] .mode-selector button,
+.app[data-component-color] .banner,
+.app[data-component-color] .empty-mark,
+.app[data-component-color] .suggestions button,
+.app[data-component-color] .bubble,
+.app[data-component-color] .composer-inner {
+  transition: .15s ease, background-color .7s ease, border-color .7s ease,
+    box-shadow .7s ease;
+}
+.app[data-component-color] .main {
+  transition: border-color .7s ease;
+}
 
 @media (max-width: 980px) {
   .sidebar { width: 238px; }

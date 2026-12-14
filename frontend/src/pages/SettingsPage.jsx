@@ -1,7 +1,13 @@
 import { useEffect, useState } from "react";
 import { getSettings } from "../api.js";
 
-export default function SettingsPage({ topK, onTopK }) {
+export default function SettingsPage({
+  topK,
+  onTopK,
+  onNextBackground,
+  onNextColor,
+  onResetAppearance,
+}) {
   const [cfg, setCfg] = useState(null);
   const [error, setError] = useState("");
 
@@ -15,6 +21,38 @@ export default function SettingsPage({ topK, onTopK }) {
     <div className="page">
       <h1>Settings</h1>
       {error && <div className="banner err">{error}</div>}
+
+      <h2>Appearance</h2>
+      <div className="card appearance-card">
+        <section className="appearance-mode">
+          <h3>Dark Mode</h3>
+          <div className="appearance-buttons">
+            <button type="button" className="btn" onClick={() => onNextBackground("dark")}>
+              DarkMode B_G
+            </button>
+            <button type="button" className="btn" onClick={() => onNextColor("dark")}>
+              DarkMode Color
+            </button>
+            <button type="button" className="btn" onClick={() => onResetAppearance("dark")}>
+              Back_DM
+            </button>
+          </div>
+        </section>
+        <section className="appearance-mode">
+          <h3>Light Mode</h3>
+          <div className="appearance-buttons">
+            <button type="button" className="btn" onClick={() => onNextBackground("light")}>
+              LightMode B_G
+            </button>
+            <button type="button" className="btn" onClick={() => onNextColor("light")}>
+              LightMode Color
+            </button>
+            <button type="button" className="btn" onClick={() => onResetAppearance("light")}>
+              Back_LM
+            </button>
+          </div>
+        </section>
+      </div>
 
       <h2>Search</h2>
       <div className="card">

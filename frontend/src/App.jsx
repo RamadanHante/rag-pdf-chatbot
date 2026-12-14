@@ -9,6 +9,21 @@ import {
   readAgentConversations,
   writeAgentConversations,
 } from "./agentConversationStorage.js";
+import {
+  advanceColorCycle,
+  createDefaultModeAppearance,
+  DARK_COLOR_PALETTE,
+  getColorTransition,
+  getNextBackgroundImage,
+  LIGHT_COLOR_PALETTE,
+  readAppearanceSettings,
+  updateModeAppearance,
+  writeAppearanceSettings,
+} from "./appearanceSettings.js";
+import {
+  darkBackgroundImages,
+  lightBackgroundImages,
+} from "virtual:documind-background-images";
 
 const newSessionId = () =>
   (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
@@ -57,6 +72,7 @@ export default function App() {
   const [agentMessagesByScope, setAgentMessagesByScope] = useState(
     readAgentConversations
   );
+  const [appearance, setAppearance] = useState(readAppearanceSettings);
   const [sessionId, setSessionId] = useState(() => readSessionMap()[read("activeDocId", "")] || "");
   const [topK, setTopK] = useState(Number(read("topK", "0")) || 0); // 0 = server default
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -82,6 +98,10 @@ export default function App() {
   useEffect(() => {
     writeAgentConversations(agentMessagesByScope);
   }, [agentMessagesByScope]);
+
+  useEffect(() => {
+    writeAppearanceSettings(appearance);
+  }, [appearance]);
 
   // ---- health ----
   useEffect(() => {
@@ -459,6 +479,65 @@ export default function App() {
     write("topK", String(v));
   };
 
+  const nextBackground = (mode) => {
+    const images = mode === "dark" ? darkBackgroundImages : lightBackgroundImages;
+    setAppearance((previous) => {
+      const current = previous[mode] || createDefaultModeAppearance();
+      const backgroundImage = getNextBackgroundImage(
+        current.backgroundImage,
+        images
+      );
+      return backgroundImage
+        ? updateModeAppearance(previous, mode, { backgroundImage })
+        : previous;
+    });
+  };
+
+  const nextColor = (mode) => {
+    const palette = mode === "dark" ? DARK_COLOR_PALETTE : LIGHT_COLOR_PALETTE;
+    setAppearance((previous) => {
+      const current = previous[mode] || createDefaultModeAppearance();
+      return updateModeAppearance(previous, mode, {
+        color: advanceColorCycle(
+          current.color,
+          palette.length,
+          mode === "light" ? 1 : 0
+        ),
+      });
+    });
+  };
+
+  const resetAppearance = (mode) => {
+    setAppearance((previous) =>
+      updateModeAppearance(previous, mode, createDefaultModeAppearance())
+    );
+  };
+
+  const activeAppearance = appearance[theme];
+  const activeImages = theme === "dark" ? darkBackgroundImages : lightBackgroundImages;
+  const activeImage = activeImages.find(
+    (image) => image.url === activeAppearance.backgroundImage
+  );
+  const activePalette =
+    theme === "dark" ? DARK_COLOR_PALETTE : LIGHT_COLOR_PALETTE;
+  const colorTransition = getColorTransition(
+    activeAppearance.color,
+    activePalette
+  );
+  const mainStyle = {
+    ...(activeImage
+      ? {
+          backgroundImage: `url("${activeImage.url}")`,
+          backgroundPosition: "center",
+          backgroundSize: "cover",
+          backgroundRepeat: "no-repeat",
+        }
+      : {}),
+  };
+  const appStyle = colorTransition
+    ? { "--component-color": colorTransition.color }
+    : undefined;
+
   const goto = (p) => {
     setPage(p);
     setMenuOpen(false);
@@ -470,7 +549,11 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div
+      className="app"
+      data-component-color={colorTransition ? "custom" : undefined}
+      style={appStyle}
+    >
       <Sidebar
         page={page}
         onNavigate={goto}
@@ -484,7 +567,7 @@ export default function App() {
         theme={theme}
         onThemeChange={setTheme}
       />
-      <div className="main">
+      <div className="main" style={mainStyle}>
         <header className="topbar">
           <button className="icon-btn" aria-label="Toggle menu" onClick={() => setMenuOpen((o) => !o)}>
             <span aria-hidden="true">☰</span>
@@ -510,7 +593,15 @@ export default function App() {
             />
           )}
           {page === "documents" && <DocumentsPage {...shared} />}
-          {page === "settings" && <SettingsPage topK={topK} onTopK={updateTopK} />}
+          {page === "settings" && (
+            <SettingsPage
+              topK={topK}
+              onTopK={updateTopK}
+              onNextBackground={nextBackground}
+              onNextColor={nextColor}
+              onResetAppearance={resetAppearance}
+            />
+          )}
           {page === "about" && <AboutPage />}
         </main>
       </div>

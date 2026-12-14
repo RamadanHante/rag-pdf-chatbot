@@ -10,7 +10,8 @@
     "test:markdown": "node tests/markdown-rendering.test.js",
     "test:chat-mode": "node tests/chat-mode.test.js",
     "test:agent-persistence": "node tests/agent-persistence.test.js",
-    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence"
+    "test:appearance": "node tests/appearance-settings.test.js",
+    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence && npm run test:appearance"
   },
   "dependencies": {
     "react": "^18.3.1",
