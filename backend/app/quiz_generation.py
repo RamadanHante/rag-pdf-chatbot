@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from . import rag
 from .config import settings
+from .embeddings import EmbeddingError
 from .rag_search import get_selected_document_id
 from .storage import READY, DocumentStore
 
@@ -26,10 +27,72 @@ QuizKnowledgeSource = Literal["pdf", "general"]
 MAX_QUESTIONS = 10
 MAX_EVIDENCE_CHUNKS = 8
 MAX_EVIDENCE_CHARS = 1200
+QUIZ_TOOL_ERROR_PREFIX = "__QUIZ_TOOL_ERROR__:"
+
+_QUIZ_ACTION = re.compile(
+    r"\b(?:generate|create|make|build|prepare|give|get|write|start|want|need|would\s+like)\b",
+    re.IGNORECASE,
+)
+_QUIZ_TARGET = re.compile(
+    r"\b(?:quiz(?:zes)?|poll(?:[- ]form)?|practice[- ]tests?|"
+    r"\d+\s*[- ]?\s*questions?|multiple[- ]choice|true[- ]false|mcqs?)\b",
+    re.IGNORECASE,
+)
+
+
+def is_explicit_quiz_request(question: str) -> bool:
+    """Identify quiz-creation requests without capturing quiz-related questions."""
+    if not isinstance(question, str) or not question.strip():
+        return False
+    text = question.strip()
+    if re.search(r"\b(?:quiz|test)\s+me\b", text, re.IGNORECASE):
+        return True
+    if re.search(
+        r"\b(?:quiz|poll)\s+(?:app|application|generator|software|tool|website|program)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.search(
+        r"\b(?:do\s+not|don't|never|avoid|stop)\b.{0,60}\b(?:generate|create|make|build)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return False
+    if re.match(r"^(?:how|what|why|when|where)\b", text, re.IGNORECASE):
+        return False
+    if re.search(r"\bhow\s+(?:do|can|should|to)\b", text, re.IGNORECASE):
+        return False
+    target = _QUIZ_TARGET.search(text)
+    if not target:
+        return False
+    return any(
+        action.end() <= target.start() and target.start() - action.end() <= 120
+        for action in _QUIZ_ACTION.finditer(text)
+    )
+
+
+def explicit_quiz_source(question: str) -> Literal["auto", "pdf", "general"]:
+    """Respect a source preference stated by the user before tool arguments are run."""
+    text = question.casefold()
+    if re.search(r"\bgeneral[- ]knowledge\b|\bgeneral quiz\b", text):
+        return "general"
+    if re.search(
+        r"\bpdf\b|\bselected\s+document\b|\buploaded\s+(?:pdf|document|file)\b|"
+        r"\b(?:this|the|my)\s+document\b|\bfrom\s+(?:this|the|my)\s+(?:document|file)\b|"
+        r"\bchapter\s+\d+\b|\bpage\s+\d+\b",
+        text,
+    ):
+        return "pdf"
+    return "auto"
 
 
 class QuizGenerationError(ValueError):
     """Raised when quiz generation cannot produce a safe, validated quiz."""
+
+    def __init__(self, message: str, category: str = "generation"):
+        super().__init__(message)
+        self.category = category
 
 
 class QuizToolInput(BaseModel):
@@ -263,7 +326,17 @@ def _parse_json_response(content: object, model_type: type[BaseModel]) -> BaseMo
     try:
         return model_type.model_validate_json(text)
     except Exception as exc:
-        raise QuizGenerationError("Gemini returned malformed quiz data.") from exc
+        log.warning("Quiz response was malformed (expected=%s)", model_type.__name__)
+        raise QuizGenerationError(
+            "Gemini returned malformed quiz data.", "malformed_response"
+        ) from exc
+
+
+def _model_error_category(exc: Exception) -> str:
+    error_name = type(exc).__name__.casefold()
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or "timeout" in error_name or "deadline" in error_name:
+        return "timeout"
+    return "model_api"
 
 
 def _build_generation_request(
@@ -317,18 +390,26 @@ def _validate_draft(
     source_type: QuizKnowledgeSource,
 ) -> None:
     if len(draft.questions) != question_count:
-        raise QuizGenerationError("Gemini did not return the requested number of questions.")
+        raise QuizGenerationError(
+            "Gemini did not return the requested number of questions.", "validation"
+        )
     prompts = [re.sub(r"\W+", " ", question.prompt.casefold()).strip() for question in draft.questions]
     if len(set(prompts)) != len(prompts):
-        raise QuizGenerationError("Gemini returned duplicate quiz questions.")
+        raise QuizGenerationError("Gemini returned duplicate quiz questions.", "validation")
     for question in draft.questions:
         if question.type not in question_types:
-            raise QuizGenerationError("Gemini returned a question type that was not requested.")
+            raise QuizGenerationError(
+                "Gemini returned a question type that was not requested.", "validation"
+            )
         if source_type == "pdf":
             if not question.evidence_ids or not set(question.evidence_ids).issubset(evidence_ids):
-                raise QuizGenerationError("A PDF quiz question did not cite valid retrieved evidence.")
+                raise QuizGenerationError(
+                    "A PDF quiz question did not cite valid retrieved evidence.", "validation"
+                )
         elif question.evidence_ids:
-            raise QuizGenerationError("A general-knowledge quiz included an invalid PDF citation.")
+            raise QuizGenerationError(
+                "A general-knowledge quiz included an invalid PDF citation.", "validation"
+            )
 
 
 def _validated_sources(question: QuizQuestionDraft, evidence_by_id: dict[str, dict], doc: Optional[dict]) -> list[QuizCitation]:
@@ -376,22 +457,42 @@ async def _generate_quiz_payload(
     )
     if use_pdf:
         if not selected_document_id:
-            raise QuizGenerationError("Select a ready PDF before requesting a PDF-grounded quiz.")
+            raise QuizGenerationError(
+                "Select a ready PDF before requesting a PDF-grounded quiz.", "pdf_selection"
+            )
         doc = document_store_provider().get(selected_document_id)
         if not doc:
-            raise QuizGenerationError("The selected PDF is no longer available.")
+            raise QuizGenerationError("The selected PDF is no longer available.", "document_unavailable")
         if doc.get("status") != READY:
-            raise QuizGenerationError("The selected PDF is not ready for searching yet.")
+            raise QuizGenerationError(
+                "The selected PDF is not ready for searching yet.", "document_not_ready"
+            )
         if doc.get("embedding_provider") != settings.EMBEDDING_PROVIDER:
-            raise QuizGenerationError("The selected PDF uses an incompatible search index.")
-        chunks = await asyncio.to_thread(
-            rag.retrieve_chunks_for_document,
-            doc,
-            subject,
-            MAX_EVIDENCE_CHUNKS,
-        )
+            raise QuizGenerationError(
+                "The selected PDF uses an incompatible search index.", "index_mismatch"
+            )
+        try:
+            chunks = await asyncio.to_thread(
+                rag.retrieve_chunks_for_document,
+                doc,
+                subject,
+                MAX_EVIDENCE_CHUNKS,
+            )
+        except EmbeddingError as exc:
+            log.warning("PDF quiz retrieval failed (embedding error)")
+            raise QuizGenerationError(
+                "The selected PDF could not be searched with its current embedding configuration.",
+                "retrieval",
+            ) from exc
+        except Exception as exc:
+            log.warning("PDF quiz retrieval failed (%s)", type(exc).__name__)
+            raise QuizGenerationError(
+                "The selected PDF search failed. Check its index and retry.", "retrieval"
+            ) from exc
         if not chunks:
-            raise QuizGenerationError("No relevant passages were found in the selected PDF.")
+            raise QuizGenerationError(
+                "No relevant passages were found in the selected PDF.", "evidence"
+            )
         source_type = "pdf"
     else:
         source_type = "general"
@@ -425,8 +526,10 @@ async def _generate_quiz_payload(
             ]
         )
     except Exception as exc:
-        log.warning("Quiz generation model call failed (%s)", type(exc).__name__)
-        raise QuizGenerationError("Quiz generation could not be completed.") from exc
+        category = _model_error_category(exc)
+        log.warning("Quiz generation model call failed (category=%s, exception=%s)", category, type(exc).__name__)
+        message = "Gemini timed out while generating the quiz." if category == "timeout" else "Gemini could not generate the quiz."
+        raise QuizGenerationError(message, category) from exc
 
     draft = _parse_json_response(getattr(generated, "content", generated), QuizDraft)
     assert isinstance(draft, QuizDraft)
@@ -455,22 +558,32 @@ async def _generate_quiz_payload(
             ]
         )
     except Exception as exc:
-        log.warning("Quiz verification model call failed (%s)", type(exc).__name__)
-        raise QuizGenerationError("The generated quiz could not be verified.") from exc
+        category = _model_error_category(exc)
+        log.warning("Quiz verification call failed (category=%s, exception=%s)", category, type(exc).__name__)
+        message = "Gemini timed out while verifying the quiz." if category == "timeout" else "Gemini could not verify the quiz."
+        raise QuizGenerationError(message, category) from exc
 
     verification = _parse_json_response(
         getattr(verification_response, "content", verification_response), QuizVerification
     )
     assert isinstance(verification, QuizVerification)
     if not verification.verified or len(verification.checks) != len(draft.questions):
-        raise QuizGenerationError("The generated quiz did not pass answer verification.")
+        log.warning("Quiz answer verification rejected the generated questions")
+        raise QuizGenerationError(
+            "The generated quiz did not pass answer verification.", "answer_verification"
+        )
     checks_by_index = {check.question_index: check for check in verification.checks}
     if set(checks_by_index) != set(range(1, len(draft.questions) + 1)):
-        raise QuizGenerationError("Gemini returned incomplete quiz verification data.")
+        raise QuizGenerationError(
+            "Gemini returned incomplete quiz verification data.", "answer_verification"
+        )
     for index, question in enumerate(draft.questions, start=1):
         check = checks_by_index[index]
         if not check.verified or set(check.correct_choice_ids) != set(question.correct_choice_ids):
-            raise QuizGenerationError("The generated quiz did not pass answer verification.")
+            log.warning("Quiz answer verification rejected question_index=%s", index)
+            raise QuizGenerationError(
+                "The generated quiz did not pass answer verification.", "answer_verification"
+            )
 
     questions = [
         QuizQuestion(
@@ -533,6 +646,12 @@ def create_generate_quiz_tool(
         except Exception as exc:
             log.warning("Quiz generation failed safely (%s)", type(exc).__name__)
             raise QuizGenerationError("Quiz generation could not be completed.") from exc
-        return quiz.model_dump_json()
+        try:
+            return quiz.model_dump_json()
+        except Exception as exc:
+            log.error("Validated quiz serialization failed (%s)", type(exc).__name__)
+            raise QuizGenerationError(
+                "The validated quiz could not be serialized.", "serialization_error"
+            ) from exc
 
     return generate_quiz

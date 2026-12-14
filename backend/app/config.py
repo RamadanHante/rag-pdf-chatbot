@@ -34,7 +34,7 @@ class Settings:
 
     # --- Gemini (Google AI Studio key) ---
     GEMINI_API_KEY: str = os.environ.get("GEMINI_API_KEY", "")
-    GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
     # --- Claude (LLM) ---
     ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")

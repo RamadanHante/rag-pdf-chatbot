@@ -1,5 +1,29 @@
-import { useEffect, useRef } from "react";
+import { Component, useEffect, useRef } from "react";
 import { canSubmitQuiz, gradeQuiz } from "../quizLogic.js";
+
+export class QuizCardErrorBoundary extends Component {
+  state = { hasError: false };
+
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+
+  componentDidCatch(error) {
+    console.error("Interactive quiz rendering failed:", error?.name || "Error");
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <section className="quiz-card quiz-unavailable" role="alert">
+          <strong>Quiz could not be displayed</strong>
+          <p>No answers were revealed. Retry the request to create a new quiz.</p>
+        </section>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function choiceIsSelected(question, answers, choiceId) {
   const answer = answers?.[question.id];

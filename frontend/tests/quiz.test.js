@@ -3,7 +3,14 @@ import { readFileSync } from "node:fs";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createServer } from "vite";
-import { gradeQuiz, canSubmitQuiz, submitQuizState, updateQuizAnswer } from "../src/quizLogic.js";
+import {
+  canSubmitQuiz,
+  gradeQuiz,
+  inspectQuizResponse,
+  isInteractiveQuizRequest,
+  submitQuizState,
+  updateQuizAnswer,
+} from "../src/quizLogic.js";
 
 const server = await createServer({
   server: { middlewareMode: true },
@@ -81,10 +88,52 @@ const quiz = {
 };
 
 try {
-  const { default: QuizCard } = await server.ssrLoadModule("/src/components/QuizCard.jsx");
+  const {
+    default: QuizCard,
+    QuizCardErrorBoundary,
+  } = await server.ssrLoadModule("/src/components/QuizCard.jsx");
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");
   const quizStorage = await server.ssrLoadModule("/src/quizStorage.js");
   const conversationStorage = await server.ssrLoadModule("/src/agentConversationStorage.js");
+
+  assert.equal(quizStorage.isValidQuizPayload(quiz), true);
+  assert.equal(quizStorage.isValidQuizPayload({ quiz_id: "malformed" }), false);
+  const errorBoundary = new QuizCardErrorBoundary({ children: null });
+  errorBoundary.state = { hasError: true };
+  assert.match(
+    renderToStaticMarkup(errorBoundary.render()),
+    /Quiz could not be displayed/,
+  );
+
+  for (const request of [
+    "Generate a 5-question general knowledge quiz about Python.",
+    "Create a 5-question quiz.",
+    "Make an interactive quiz.",
+    "Generate a quiz using my selected PDF.",
+    "Create a poll-form quiz.",
+  ]) {
+    assert.equal(isInteractiveQuizRequest(request), true);
+  }
+  assert.equal(isInteractiveQuizRequest("What is a quiz?"), false);
+  assert.equal(isInteractiveQuizRequest("How do I build a quiz app?"), false);
+  assert.equal(isInteractiveQuizRequest("Can you create a quiz app?"), false);
+  assert.equal(isInteractiveQuizRequest("Do not generate a quiz for this question."), false);
+  assert.equal(
+    inspectQuizResponse("Generate a quiz about Python", { answer: "text only" }, () => true).kind,
+    "missing",
+  );
+  assert.equal(
+    inspectQuizResponse(
+      "Generate a quiz about Python",
+      { answer: "text", quiz: { malformed: true } },
+      () => false,
+    ).kind,
+    "malformed",
+  );
+  assert.equal(
+    inspectQuizResponse("What is Python?", { answer: "Python is a language." }, () => false).kind,
+    "ordinary",
+  );
 
   let state = { quiz, answers: {}, submitted: false };
   assert.equal(canSubmitQuiz(quiz, state), false);
@@ -137,6 +186,7 @@ try {
   assert.match(beforeSubmission, /type="checkbox"/);
   assert.match(beforeSubmission, /Submit Quiz/);
   assert.doesNotMatch(beforeSubmission, /Correct answer|choice-explanation|The first option is correct/);
+  assert.doesNotMatch(beforeSubmission, /checked=""/);
 
   const afterSubmission = renderToStaticMarkup(
     React.createElement(QuizCard, { quizId: quiz.quiz_id, quizState: submitted }),
