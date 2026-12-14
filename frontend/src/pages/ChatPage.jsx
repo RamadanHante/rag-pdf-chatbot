@@ -3,7 +3,7 @@ import ReactMarkdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import UploadPanel from "../components/UploadPanel.jsx";
-import QuizCard from "../components/QuizCard.jsx";
+import QuizCard, { QuizCardErrorBoundary } from "../components/QuizCard.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 
 function Sources({ sources }) {
@@ -180,12 +180,14 @@ export default function ChatPage({
         {messages.map((m, i) =>
           m.role === "quiz" ? (
             <div key={`${m.quizId}-${i}`} className="quiz-message">
-              <QuizCard
-                quizId={m.quizId}
-                quizState={quizStates[m.quizId]}
-                onAnswerChange={onQuizAnswerChange}
-                onSubmit={onQuizSubmit}
-              />
+              <QuizCardErrorBoundary>
+                <QuizCard
+                  quizId={m.quizId}
+                  quizState={quizStates[m.quizId]}
+                  onAnswerChange={onQuizAnswerChange}
+                  onSubmit={onQuizSubmit}
+                />
+              </QuizCardErrorBoundary>
             </div>
           ) : m.role === "notice" ? (
             <div key={i} className="notice">{m.text}</div>

@@ -7,12 +7,21 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from langchain_core.messages import AIMessage
+from langchain_google_genai import ChatGoogleGenerativeAI
 from pydantic import ValidationError
 
-from app.agent_controller import AgentController, ToolRegistry
+from app.agent_controller import (
+    AgentConfigurationError,
+    AgentController,
+    AgentExecutionError,
+    ToolRegistry,
+)
 from app import rag, routes
 from app.config import settings
 from app.quiz_generation import (
@@ -21,6 +30,8 @@ from app.quiz_generation import (
     QuizToolInput,
     QuizPayload,
     create_generate_quiz_tool,
+    explicit_quiz_source,
+    is_explicit_quiz_request,
 )
 from app.rag_search import selected_document_scope
 
@@ -85,13 +96,22 @@ class QueuedAgentModel:
     def __init__(self, responses):
         self.responses = iter(responses)
         self.seen_messages = []
+        self.bound_tool_names = []
+        self.bound_tools = []
+        self.tool_choices = []
 
-    def bind_tools(self, _tools):
+    def bind_tools(self, tools, *, tool_choice=None, **_kwargs):
+        self.bound_tools = list(tools)
+        self.bound_tool_names.append([tool.name for tool in tools])
+        self.tool_choices.append(tool_choice)
         return self
 
     async def ainvoke(self, messages):
         self.seen_messages.append(list(messages))
-        return next(self.responses)
+        response = next(self.responses)
+        if isinstance(response, BaseException):
+            raise response
+        return response
 
 
 class QuizToolTests(unittest.TestCase):
@@ -185,12 +205,266 @@ class QuizToolTests(unittest.TestCase):
             routes.chat_store = previous_chat_store
             rag._chat_store = previous_rag_chat_store
 
+    def test_default_and_render_model_match_the_supported_flash_lite_model(self):
+        repository_root = Path(__file__).resolve().parents[2]
+        config = (repository_root / "backend" / "app" / "config.py").read_text(encoding="utf-8")
+        render = (repository_root / "render.yaml").read_text(encoding="utf-8")
+        self.assertIn('GEMINI_MODEL: str = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")', config)
+        self.assertRegex(
+            render,
+            r"key:\s*GEMINI_MODEL\s+value:\s*gemini-3\.5-flash-lite",
+        )
+
     def test_question_count_limits_are_enforced(self):
         self.assertEqual(QuizToolInput.model_validate({"subject": "Python"}).question_count, 5)
         with self.assertRaises(ValidationError):
             QuizToolInput.model_validate({"subject": "Python", "question_count": 11})
         with self.assertRaises(ValidationError):
             QuizToolInput.model_validate({"subject": "Python", "question_count": 0})
+
+    def test_explicit_quiz_requests_are_detected_without_forcing_information_questions(self):
+        for question in (
+            "Generate a 5-question general knowledge quiz about Python.",
+            "Create a 5-question quiz.",
+            "Make an interactive quiz.",
+            "Generate a quiz using my selected PDF.",
+            "Create a poll-form quiz.",
+            "Generate 10 difficult multiple-choice questions from this PDF.",
+            "Quiz me on Python lists.",
+        ):
+            with self.subTest(question=question):
+                self.assertTrue(is_explicit_quiz_request(question))
+
+        for question in (
+            "What is a quiz?",
+            "How do I build a quiz app in Python?",
+            "Can you create a quiz app in Python?",
+            "Do not generate a quiz for this question.",
+            "Explain Python lists.",
+        ):
+            with self.subTest(question=question):
+                self.assertFalse(is_explicit_quiz_request(question))
+
+        self.assertEqual(
+            explicit_quiz_source("Generate a general knowledge quiz about Python."),
+            "general",
+        )
+        self.assertEqual(
+            explicit_quiz_source("Generate a quiz using my selected PDF."),
+            "pdf",
+        )
+        self.assertEqual(explicit_quiz_source("Generate a quiz about Python."), "auto")
+
+    def test_explicit_quiz_forces_the_registered_tool_and_schema(self):
+        registry = ToolRegistry()
+        model = QueuedAgentModel([AIMessage(content="Quiz tool response")])
+        controller = AgentController(registry, model_factory=lambda **_kwargs: model)
+        registry.register(create_generate_quiz_tool(Mock(), lambda: model))
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), self.assertRaises(
+            AgentExecutionError
+        ):
+            asyncio.run(
+                controller.run_with_result("Generate a quiz about Python")
+            )
+
+        self.assertEqual(model.tool_choices, ["generate_quiz"])
+        self.assertEqual(model.bound_tool_names, [["generate_quiz"]])
+        self.assertEqual(len(model.seen_messages), 1)
+
+    def test_installed_gemini_adapter_accepts_named_quiz_tool_choice(self):
+        tool = create_generate_quiz_tool(Mock(), Mock())
+        model = ChatGoogleGenerativeAI(
+            model="gemini-3.5-flash-lite",
+            api_key="test-key-not-used-for-binding",
+        )
+
+        bound = model.bind_tools([tool], tool_choice="generate_quiz")
+
+        self.assertEqual(bound.kwargs["tool_choice"], "generate_quiz")
+        declarations = bound.kwargs["tools"]
+        self.assertEqual(declarations[0]["function"]["name"], "generate_quiz")
+        self.assertIn(
+            "question_types",
+            declarations[0]["function"]["parameters"]["properties"],
+        )
+
+    def test_non_quiz_agent_question_keeps_automatic_tool_selection(self):
+        model = QueuedAgentModel([AIMessage(content="A quiz is a knowledge check.")])
+        controller = AgentController(model_factory=lambda **_kwargs: model)
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"):
+            result = asyncio.run(controller.run_with_result("What is a quiz?"))
+
+        self.assertEqual(result.answer, "A quiz is a knowledge check.")
+        self.assertEqual(model.tool_choices, [None])
+
+    def test_explicit_quiz_reports_missing_runtime_registration(self):
+        model_factory = Mock()
+        controller = AgentController(ToolRegistry(), model_factory=model_factory)
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), self.assertRaises(
+            AgentConfigurationError
+        ) as caught:
+            asyncio.run(controller.run_with_result("Make an interactive quiz"))
+
+        self.assertIn("not registered", str(caught.exception))
+        model_factory.assert_not_called()
+
+    def test_agent_endpoint_never_returns_markdown_quiz_when_tool_was_not_called(self):
+        registry = ToolRegistry()
+        agent_model = QueuedAgentModel(
+            [AIMessage(content="I can write a quiz directly in chat.")]
+        )
+        controller = AgentController(registry, model_factory=lambda **_kwargs: agent_model)
+        registry.register(
+            create_generate_quiz_tool(
+                Mock(), lambda: controller.get_generation_model()
+            )
+        )
+        app = FastAPI()
+        app.include_router(routes.router)
+
+        with (
+            patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"),
+            patch("app.routes.get_agent_controller", return_value=controller),
+        ):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "Generate a 5-question general knowledge quiz about Python."},
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("did not start the interactive quiz", response.json()["detail"])
+        self.assertNotIn("I can write a quiz", response.text)
+
+    def test_explicit_quiz_tool_failures_do_not_fall_back_to_markdown(self):
+        registry = ToolRegistry()
+        agent_model = QueuedAgentModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "generate_quiz",
+                            "args": {
+                                "subject": "Python",
+                                "question_count": 1,
+                            },
+                            "id": "quiz-timeout",
+                            "type": "tool_call",
+                        }
+                    ],
+                ),
+                TimeoutError("private network detail"),
+            ]
+        )
+        controller = AgentController(registry, model_factory=lambda **_kwargs: agent_model)
+        registry.register(
+            create_generate_quiz_tool(
+                Mock(), lambda: controller.get_generation_model()
+            )
+        )
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), self.assertRaises(
+            AgentExecutionError
+        ) as caught:
+            asyncio.run(
+                controller.run_with_result(
+                    "Generate a quiz about Python"
+                )
+            )
+
+        self.assertIn("timed out", str(caught.exception))
+        self.assertNotIn("private network detail", str(caught.exception))
+        self.assertEqual(len(agent_model.seen_messages), 2)
+
+    def test_explicit_quiz_gemini_api_error_is_actionable_and_redacted(self):
+        registry = ToolRegistry()
+        model = QueuedAgentModel([ConnectionError("private provider response body")])
+        controller = AgentController(registry, model_factory=lambda **_kwargs: model)
+        registry.register(create_generate_quiz_tool(Mock(), lambda: model))
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), self.assertRaises(
+            AgentExecutionError
+        ) as caught:
+            asyncio.run(
+                controller.run_with_result("Create an interactive quiz about Python")
+            )
+
+        self.assertIn("Gemini could not start quiz generation", str(caught.exception))
+        self.assertNotIn("private provider response body", str(caught.exception))
+
+    def test_explicit_quiz_invalid_tool_arguments_return_a_useful_error(self):
+        registry = ToolRegistry()
+        agent_model = QueuedAgentModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "generate_quiz",
+                            "args": {"subject": "Python", "question_count": 99},
+                            "id": "quiz-invalid-args",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        )
+        controller = AgentController(registry, model_factory=lambda **_kwargs: agent_model)
+        registry.register(
+            create_generate_quiz_tool(
+                Mock(), lambda: controller.get_generation_model()
+            )
+        )
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), self.assertRaises(
+            AgentExecutionError
+        ) as caught:
+            asyncio.run(
+                controller.run_with_result("Generate a quiz about Python")
+            )
+
+        self.assertIn("couldn't interpret the quiz options", str(caught.exception))
+        self.assertEqual(len(agent_model.seen_messages), 1)
+
+    def test_explicit_pdf_quiz_never_falls_back_to_general_knowledge_without_selection(self):
+        registry = ToolRegistry()
+        agent_model = QueuedAgentModel(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "generate_quiz",
+                            "args": {"subject": "Chapter 2", "question_count": 5},
+                            "id": "quiz-pdf-selection",
+                            "type": "tool_call",
+                        }
+                    ],
+                )
+            ]
+        )
+        controller = AgentController(registry, model_factory=lambda **_kwargs: agent_model)
+        document_store_provider = Mock()
+        registry.register(
+            create_generate_quiz_tool(
+                document_store_provider,
+                lambda: controller.get_generation_model(),
+            )
+        )
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), selected_document_scope(None), self.assertRaises(
+            AgentExecutionError
+        ) as caught:
+            asyncio.run(
+                controller.run_with_result("Generate a quiz using my selected PDF")
+            )
+
+        self.assertIn("Select a ready PDF", str(caught.exception))
+        document_store_provider.assert_not_called()
+        self.assertEqual(len(agent_model.seen_messages), 1)
 
     def test_single_select_requires_exactly_one_correct_choice(self):
         with self.assertRaises(ValidationError):
@@ -270,7 +544,6 @@ class QuizToolTests(unittest.TestCase):
                             "args": {
                                 "subject": "Python lists",
                                 "question_count": 1,
-                                "knowledge_source": "general",
                             },
                             "id": "quiz-call",
                             "type": "tool_call",
@@ -282,24 +555,33 @@ class QuizToolTests(unittest.TestCase):
             ]
         )
         model_factory = Mock(return_value=agent_model)
-        controller = AgentController(
-            registry,
-            model_factory=model_factory,
-        )
+        document_store_provider = Mock()
+        controller = AgentController(registry, model_factory=model_factory)
         registry.register(
             create_generate_quiz_tool(
-                Mock(), lambda: controller.get_generation_model()
+                document_store_provider,
+                lambda: controller.get_generation_model(),
             )
         )
-
-        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), selected_document_scope(None):
-            result = asyncio.run(controller.run_with_result("Create a quiz about Python lists"))
+        with patch.object(settings, "GEMINI_API_KEY", "test-quiz-key"), selected_document_scope("selected-doc"):
+            result = asyncio.run(
+                controller.run_with_result(
+                    "Create a general knowledge quiz about Python lists"
+                )
+            )
 
         self.assertIn("Submit it below", result.answer)
         self.assertNotIn("Correct option", result.answer)
         self.assertEqual(result.quiz["source_type"], "general")
         self.assertEqual(result.quiz["questions"][0]["correct_choice_ids"], ["A"])
+        document_store_provider.assert_not_called()
         self.assertEqual(len(agent_model.seen_messages), 3)
+        self.assertEqual(agent_model.tool_choices, ["generate_quiz"])
+        self.assertEqual(agent_model.bound_tool_names, [["generate_quiz"]])
+        self.assertTrue(
+            {"subject", "question_count", "difficulty", "question_types", "knowledge_source"}
+            .issubset(agent_model.bound_tools[0].get_input_schema().model_fields)
+        )
         model_factory.assert_called_once()
 
 

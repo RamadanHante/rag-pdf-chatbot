@@ -98,6 +98,10 @@ function sanitizeQuiz(quiz) {
   return { ...quiz, questions };
 }
 
+export function isValidQuizPayload(quiz) {
+  return sanitizeQuiz(quiz) !== null;
+}
+
 function sanitizeAnswers(quiz, answers) {
   if (!answers || typeof answers !== "object" || Array.isArray(answers)) return {};
   const clean = {};

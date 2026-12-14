@@ -501,6 +501,22 @@ class AgentRouteTests(unittest.TestCase):
         self.assertEqual(response.json()["quiz"]["question_count"], 1)
         self.assertEqual(response.json()["quiz"]["questions"][0]["correct_choice_ids"], ["A"])
 
+    def test_agent_endpoint_returns_safe_error_for_malformed_quiz_payload(self):
+        class FakeController:
+            async def run_with_result(self, _question, _history):
+                return AgentRunResult("Quiz response", {"quiz_id": "incomplete"})
+
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch("app.routes.get_agent_controller", return_value=FakeController()):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "Generate a quiz about Python"},
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("quiz response was invalid", response.json()["detail"].lower())
+
     def test_agent_endpoint_uses_agent_prompt_not_chat_context_prompt(self):
         answer = "Python is a general-purpose programming language used for many tasks."
         model = RecordingFakeChatModel(messages=iter([AIMessage(content=answer)]))

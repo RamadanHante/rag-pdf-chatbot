@@ -5,7 +5,7 @@ import re
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from . import rag, vectorstore
 from .agent_controller import (
@@ -286,4 +286,15 @@ async def agent(req: AgentRequest) -> AgentResponse:
         raise HTTPException(503, str(exc)) from exc
     except AgentExecutionError as exc:
         raise HTTPException(502, str(exc)) from exc
-    return AgentResponse(answer=result.answer, quiz=result.quiz)
+    try:
+        return AgentResponse(answer=result.answer, quiz=result.quiz)
+    except ValidationError as exc:
+        log.error(
+            "Agent response validation failed (quiz_present=%s, exception=%s)",
+            result.quiz is not None,
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            502,
+            "The interactive quiz response was invalid. Please retry; if it repeats, check the server logs.",
+        ) from exc

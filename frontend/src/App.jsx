@@ -9,8 +9,16 @@ import {
   readAgentConversations,
   writeAgentConversations,
 } from "./agentConversationStorage.js";
-import { submitQuizState, updateQuizAnswer } from "./quizLogic.js";
-import { readQuizStates, writeQuizStates } from "./quizStorage.js";
+import {
+  inspectQuizResponse,
+  submitQuizState,
+  updateQuizAnswer,
+} from "./quizLogic.js";
+import {
+  isValidQuizPayload,
+  readQuizStates,
+  writeQuizStates,
+} from "./quizStorage.js";
 import {
   advanceColorCycle,
   createDefaultModeAppearance,
@@ -429,14 +437,33 @@ export default function App() {
               );
         const res = await api.sendMessage(requestMode, payload);
         if (!isCurrentRequest()) return;
+        const quizResponse =
+          requestMode === "agent"
+            ? inspectQuizResponse(question, res, isValidQuizPayload)
+            : { kind: "ordinary" };
+        if (quizResponse.kind === "missing" || quizResponse.kind === "malformed") {
+          updateConversation((m) => [
+            ...m,
+            {
+              role: "error",
+              text:
+                quizResponse.kind === "missing"
+                  ? "The server did not return an interactive quiz. Please retry; if it repeats, check the server logs."
+                  : "The server returned an invalid quiz. No questions or answers were displayed; please retry.",
+              retry: question,
+              requestId,
+            },
+          ]);
+          return;
+        }
         const quizId =
-          requestMode === "agent" && typeof res.quiz?.quiz_id === "string"
-            ? res.quiz.quiz_id
+          quizResponse.kind === "quiz" && typeof quizResponse.quiz.quiz_id === "string"
+            ? quizResponse.quiz.quiz_id
             : null;
         if (quizId) {
           setQuizStates((previous) => ({
             ...previous,
-            [quizId]: { quiz: res.quiz, answers: {}, submitted: false },
+            [quizId]: { quiz: quizResponse.quiz, answers: {}, submitted: false },
           }));
         }
         updateConversation((m) => [
