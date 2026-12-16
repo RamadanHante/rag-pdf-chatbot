@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Sidebar from "./components/Sidebar.jsx";
 import ChatPage from "./pages/ChatPage.jsx";
+import CoderPage from "./pages/CoderPage.jsx";
 import QuizPage from "./pages/QuizPage.jsx";
 import DocumentsPage from "./pages/DocumentsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
@@ -64,6 +65,8 @@ const readTheme = () => {
 export default function App() {
   const [page, setPage] = useState("chat");
   const [menuOpen, setMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [isMobileLayout, setIsMobileLayout] = useState(false);
   const [health, setHealth] = useState(null); // null = checking, false = offline
   const [documents, setDocuments] = useState([]);
   const [activeId, setActiveId] = useState(read("activeDocId", ""));
@@ -95,6 +98,14 @@ export default function App() {
     document.documentElement.setAttribute("data-theme", theme);
     write("theme", theme);
   }, [theme]);
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 760px)");
+    const updateLayout = () => setIsMobileLayout(mediaQuery.matches);
+    updateLayout();
+    mediaQuery.addEventListener("change", updateLayout);
+    return () => mediaQuery.removeEventListener("change", updateLayout);
+  }, []);
 
   useEffect(() => {
     writeAgentConversations(agentMessagesByScope);
@@ -546,6 +557,18 @@ export default function App() {
     setMenuOpen(false);
   };
 
+  const toggleSidebar = () => {
+    if (isMobileLayout) {
+      setMenuOpen((open) => !open);
+    } else {
+      setSidebarCollapsed((collapsed) => !collapsed);
+    }
+  };
+
+  const toggleTheme = () => {
+    setTheme((current) => current === "dark" ? "light" : "dark");
+  };
+
   const shared = {
     documents, activeDoc, uploads, selectDocument, uploadFile, dismissUpload, removeDocument,
     historyLoading, clearing,
@@ -553,7 +576,7 @@ export default function App() {
 
   return (
     <div
-      className="app"
+      className={"app" + (sidebarCollapsed ? " sidebar-collapsed" : "")}
       data-component-color={colorTransition ? "custom" : undefined}
       style={appStyle}
     >
@@ -567,19 +590,37 @@ export default function App() {
         onSelectDocument={selectDocument}
         onNewConversation={clearConversation}
         onUploadDocument={() => goto("documents")}
-        theme={theme}
-        onThemeChange={setTheme}
       />
       <div className="main" style={mainStyle}>
         <header className="topbar">
-          <button className="icon-btn" aria-label="Toggle menu" onClick={() => setMenuOpen((o) => !o)}>
+          <button
+            className="icon-btn"
+            type="button"
+            aria-label="Toggle navigation sidebar"
+            aria-controls="app-sidebar"
+            aria-expanded={isMobileLayout ? menuOpen : !sidebarCollapsed}
+            onClick={toggleSidebar}
+          >
             <span aria-hidden="true">☰</span>
           </button>
           <div className="topbar-title">
-            <span>Document assistant</span>
-            <strong>{activeDoc?.name || (chatMode === "agent" ? "General knowledge" : "Select a document")}</strong>
+            <span>{page === "coder" ? "Code generator" : "Document assistant"}</span>
+            <strong>
+              {page === "coder"
+                ? "Coder"
+                : activeDoc?.name || (chatMode === "agent" ? "General knowledge" : "Select a document")}
+            </strong>
           </div>
           {activeDoc && <span className={"topbar-status " + activeDoc.status}>{activeDoc.status}</span>}
+          <button
+            className="icon-btn theme-toggle"
+            type="button"
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            onClick={toggleTheme}
+          >
+            <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+          </button>
         </header>
         <main className="content">
           {page === "chat" && (
@@ -595,6 +636,7 @@ export default function App() {
               onGoDocuments={() => goto("documents")}
             />
           )}
+          {page === "coder" && <CoderPage activeDocument={activeDoc} />}
           <div className="quiz-page-host" hidden={page !== "quiz"}>
             <QuizPage
               documents={documents}

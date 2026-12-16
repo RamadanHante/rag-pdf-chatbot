@@ -1,4 +1,5 @@
 """HTTP API (SRS 5.2)."""
+import json
 import logging
 import os
 import re
@@ -14,6 +15,18 @@ from .agent_controller import (
     AgentInputError,
     agent_registry,
     get_agent_controller,
+)
+from .calculator import create_calculator_tool
+from .code_generator import (
+    CodeGenerationError,
+    CodeGenerationInput,
+    CodeGenerationResponseError,
+    CodeGenerationUnavailable,
+    MAX_GENERATED_CODE_LENGTH,
+    MAX_REFERENCE_CONTEXT_LENGTH,
+    create_code_generator_tool,
+    generate_code,
+    normalize_language,
 )
 from .config import settings
 from .embeddings import EmbeddingError, collection_name
@@ -46,6 +59,14 @@ def init_store() -> DocumentStore:
     chat_store = rag.init_chat_store(settings.chat_history_path)
     if agent_registry.get("rag_search") is None:
         agent_registry.register(create_rag_search_tool(_get_document_store))
+    if agent_registry.get("calculator") is None:
+        agent_registry.register(create_calculator_tool())
+    if agent_registry.get("code_generator") is None:
+        agent_registry.register(
+            create_code_generator_tool(
+                lambda: get_agent_controller().get_generation_model()
+            )
+        )
 
     return store
 
@@ -291,6 +312,19 @@ class AgentResponse(BaseModel):
     answer: str
 
 
+class CodeGenerationResponse(BaseModel):
+    code: str
+    language: str
+
+
+class CodeImprovementRequest(CodeGenerationInput):
+    current_code: str = Field(
+        min_length=1,
+        max_length=MAX_GENERATED_CODE_LENGTH,
+    )
+    document_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
+
+
 @router.post("/agent", response_model=AgentResponse)
 async def agent(req: AgentRequest) -> AgentResponse:
     if req.document_id:
@@ -308,3 +342,96 @@ async def agent(req: AgentRequest) -> AgentResponse:
     except AgentExecutionError as exc:
         raise HTTPException(502, str(exc)) from exc
     return AgentResponse(answer=result.answer)
+
+
+@router.post("/code", response_model=CodeGenerationResponse)
+async def generate_code_endpoint(
+    req: CodeGenerationInput,
+) -> CodeGenerationResponse:
+    try:
+        code, language = await generate_code(
+            req.instructions,
+            req.language,
+            lambda: get_agent_controller().get_generation_model(),
+            current_code=req.current_code,
+        )
+    except AgentConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except CodeGenerationUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except CodeGenerationResponseError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except CodeGenerationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return CodeGenerationResponse(code=code, language=language)
+
+
+@router.post("/code/improve", response_model=CodeGenerationResponse)
+async def improve_code_endpoint(
+    req: CodeImprovementRequest,
+) -> CodeGenerationResponse:
+    if not req.instructions.strip():
+        raise HTTPException(422, "Describe the code change you want to make.")
+    if not req.current_code.strip():
+        raise HTTPException(422, "Provide the source code you want to improve.")
+
+    reference_context = None
+    if req.document_id:
+        _ready_document(req.document_id)
+        search_tool = agent_registry.get("rag_search")
+        if search_tool is None:
+            raise HTTPException(503, "PDF search is unavailable. Please try again.")
+        try:
+            with selected_document_scope(req.document_id):
+                search_result = await search_tool.ainvoke(
+                    {"query": req.instructions.strip()}
+                )
+        except Exception as exc:
+            log.warning("PDF search for code improvement failed (%s)", type(exc).__name__)
+            raise HTTPException(
+                502,
+                "The selected PDF could not be searched. No code changes were generated.",
+            ) from exc
+
+        if not isinstance(search_result, str):
+            raise HTTPException(
+                502,
+                "The selected PDF returned an invalid search result. No code changes were generated.",
+            )
+        try:
+            parsed_search = json.loads(search_result)
+        except json.JSONDecodeError as exc:
+            raise HTTPException(
+                502,
+                "The selected PDF returned an invalid search result. No code changes were generated.",
+            ) from exc
+        results = parsed_search.get("results") if isinstance(parsed_search, dict) else None
+        if not isinstance(results, list) or not results:
+            raise HTTPException(
+                422,
+                "No relevant information was found in the selected PDF. No code changes were generated.",
+            )
+        reference_context = search_result[:MAX_REFERENCE_CONTEXT_LENGTH]
+
+    try:
+        code_tool = agent_registry.get("code_generator")
+        if code_tool is None:
+            raise HTTPException(503, "Code generation is unavailable. Please try again.")
+        code = await code_tool.ainvoke(
+            {
+                "instructions": req.instructions,
+                "language": req.language,
+                "current_code": req.current_code,
+                "reference_context": reference_context,
+            }
+        )
+        language = normalize_language(req.language)
+    except AgentConfigurationError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except CodeGenerationUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except CodeGenerationResponseError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except CodeGenerationError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    return CodeGenerationResponse(code=code, language=language)

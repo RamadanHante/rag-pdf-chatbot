@@ -52,6 +52,18 @@ export const sendAgent = (payload) =>
     body: JSON.stringify(payload),
   });
 
+export const generateCode = (payload) =>
+  request("/code", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
+export const improveCode = (payload) =>
+  request("/code/improve", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+
 export const sendQuiz = (payload, selectedDocumentId = null) => {
   const headers = { "Content-Type": "application/json" };
   if (payload?.source === "selected_pdf") {

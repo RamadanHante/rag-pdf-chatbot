@@ -1,7 +1,10 @@
-const ITEMS = [
+const MAIN_ITEMS = [
   { id: "chat", label: "Chat", glyph: "C" },
+  { id: "coder", label: "Coder", glyph: "</>" },
   { id: "quiz", label: "Quiz", glyph: "Q" },
   { id: "documents", label: "Library", glyph: "D" },
+];
+const FOOTER_ITEMS = [
   { id: "settings", label: "Settings", glyph: "S" },
   { id: "about", label: "About", glyph: "A" },
 ];
@@ -23,12 +26,10 @@ export default function Sidebar({
   onSelectDocument,
   onNewConversation,
   onUploadDocument,
-  theme = "dark",
-  onThemeChange,
 }) {
   const s = statusInfo(health);
   return (
-    <aside className={"sidebar" + (open ? " open" : "")}>
+    <aside id="app-sidebar" className={"sidebar" + (open ? " open" : "")}>
       <div className="brand">
         <span className="brand-mark">PDF</span>
         <div>
@@ -43,7 +44,7 @@ export default function Sidebar({
       </button>
 
       <nav className="nav-list" aria-label="Main navigation">
-        {ITEMS.map((i) => (
+        {MAIN_ITEMS.map((i) => (
           <button
             key={i.id}
             className={"nav-item" + (page === i.id ? " active" : "")}
@@ -85,24 +86,18 @@ export default function Sidebar({
         )}
       </div>
 
-      <div className="theme-control" role="group" aria-label="Theme">
-        <button
-          type="button"
-          className={"theme-option" + (theme === "light" ? " active" : "")}
-          aria-pressed={theme === "light"}
-          onClick={() => onThemeChange("light")}
-        >
-          <span aria-hidden="true">☀️</span> Light
-        </button>
-        <button
-          type="button"
-          className={"theme-option" + (theme === "dark" ? " active" : "")}
-          aria-pressed={theme === "dark"}
-          onClick={() => onThemeChange("dark")}
-        >
-          <span aria-hidden="true">🌙</span> Dark
-        </button>
-      </div>
+      <nav className="sidebar-footer-nav" aria-label="Settings and information">
+        {FOOTER_ITEMS.map((i) => (
+          <button
+            key={i.id}
+            className={"nav-item" + (page === i.id ? " active" : "")}
+            onClick={() => onNavigate(i.id)}
+          >
+            <span className="nav-glyph" aria-hidden="true">{i.glyph}</span>
+            <span>{i.label}</span>
+          </button>
+        ))}
+      </nav>
       <div className="status">
         <span className={"dot " + s.cls} /> {s.text}
       </div>
