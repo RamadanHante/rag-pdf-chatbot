@@ -1,4 +1,5 @@
 """Embedding provider abstraction. Independent of the LLM provider (SRS 12.1)."""
+import logging
 import re
 import threading
 from typing import List
@@ -6,6 +7,8 @@ from typing import List
 import httpx
 
 from .config import settings
+
+log = logging.getLogger("rag.embeddings")
 
 
 class EmbeddingError(Exception):
@@ -27,28 +30,31 @@ class _LocalEmbedder:
         self._ef = None
         self._lock = threading.Lock()
 
-    def _get(self):
+    def embed(self, texts: List[str], is_query: bool) -> List[List[float]]:
         with self._lock:
             if self._ef is None:
                 try:
-                    from chromadb.utils.embedding_functions import DefaultEmbeddingFunction
+                    from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2
 
-                    self._ef = DefaultEmbeddingFunction()
-                except Exception as exc:  # pragma: no cover
+                    self._ef = ONNXMiniLM_L6_V2()
+                except Exception as exc:
+                    log.exception("Could not initialize the local embedding model")
                     raise EmbeddingError(
-                        "The local embedding model could not be loaded. "
-                        "Check your internet connection for the first-time download."
+                        "The local embedding model could not be initialized. "
+                        "Check the backend logs for details."
                     ) from exc
-            return self._ef
-
-    def embed(self, texts: List[str], is_query: bool) -> List[List[float]]:
-        try:
-            vectors = self._get()(texts)
-            return [[float(x) for x in v] for v in vectors]
-        except EmbeddingError:
-            raise
-        except Exception as exc:
-            raise EmbeddingError("Creating embeddings with the local model failed.") from exc
+            try:
+                vectors = self._ef(texts)
+                return [[float(x) for x in vector] for vector in vectors]
+            except Exception as exc:
+                log.exception(
+                    "Could not create local embeddings for %s text chunks",
+                    len(texts),
+                )
+                raise EmbeddingError(
+                    "Creating embeddings with the local model failed. "
+                    "Check the backend logs for details."
+                ) from exc
 
 
 class _VoyageEmbedder:
