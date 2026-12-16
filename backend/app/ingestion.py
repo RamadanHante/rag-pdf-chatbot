@@ -61,7 +61,7 @@ def _ingest_document(store: DocumentStore, doc_id: str) -> None:
         if store.update(doc_id, status=READY, progress=100, chunks=len(chunks), error=None):
             log.info("Document %s is ready with %s indexed chunks", doc_id, len(chunks))
     except (PdfProcessingError, EmbeddingError) as exc:
-        log.warning("Document %s ingestion failed: %s", doc_id, exc)
+        log.exception("Document %s ingestion failed", doc_id)
         _fail(store, doc, str(exc))
     except Exception:
         log.exception("Ingestion failed for %s", doc_id)
