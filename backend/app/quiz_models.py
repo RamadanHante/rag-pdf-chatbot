@@ -13,6 +13,7 @@ from pydantic import (
 
 
 QuizSourceType = Literal["general", "selected_pdf"]
+QuizQuestionType = Literal["single_choice", "true_false", "multiple_select"]
 
 
 def _trim_nonempty(value: str) -> str:
@@ -29,8 +30,9 @@ class QuizRequest(BaseModel):
 
     source: QuizSourceType
     topic: str | None = Field(default=None, min_length=1, max_length=200)
-    question_count: int = Field(default=5, ge=3, le=10)
+    question_count: int = Field(default=5, ge=1, le=10)
     difficulty: Literal["easy", "medium", "hard"] = "medium"
+    question_type: QuizQuestionType = "single_choice"
 
     @field_validator("topic")
     @classmethod
@@ -165,7 +167,7 @@ class QuizResponse(BaseModel):
 
     title: str = Field(min_length=1, max_length=200)
     source: QuizSource
-    questions: list[QuizQuestion] = Field(min_length=3, max_length=10)
+    questions: list[QuizQuestion] = Field(min_length=1, max_length=10)
 
     @field_validator("title")
     @classmethod

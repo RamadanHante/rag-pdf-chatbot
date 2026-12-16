@@ -113,6 +113,8 @@ try {
   const defaultAppHtml = renderToStaticMarkup(React.createElement(App));
   assert.match(defaultAppHtml, /aria-pressed="true"[^>]*>Normal Chat<\/button>/);
   assert.match(defaultAppHtml, /aria-pressed="false"[^>]*>Agent Mode<\/button>/);
+  assert.match(defaultAppHtml, /class="quiz-page-host"/);
+  assert.match(defaultAppHtml, /Quiz<\/span>/);
 
   const agentHtml = renderToStaticMarkup(
     React.createElement(ChatPage, {

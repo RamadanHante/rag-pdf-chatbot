@@ -1,5 +1,6 @@
 const ITEMS = [
   { id: "chat", label: "Chat", glyph: "C" },
+  { id: "quiz", label: "Quiz", glyph: "Q" },
   { id: "documents", label: "Library", glyph: "D" },
   { id: "settings", label: "Settings", glyph: "S" },
   { id: "about", label: "About", glyph: "A" },

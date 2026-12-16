@@ -22,6 +22,7 @@ from app.agent_controller import (
     AgentConfigurationError,
     AgentController,
     AgentExecutionError,
+    AgentRunResult,
     SYSTEM_PROMPT,
     ToolRegistry,
     agent_registry,
@@ -433,10 +434,10 @@ class AgentRouteTests(unittest.TestCase):
 
     def test_agent_endpoint_returns_the_existing_answer_shape(self):
         class FakeController:
-            async def run(self, question, history):
+            async def run_with_result(self, question, history):
                 self.question = question
                 self.history = history
-                return "Agent answer"
+                return AgentRunResult("Agent answer")
 
         controller = FakeController()
         app = FastAPI()
@@ -454,6 +455,29 @@ class AgentRouteTests(unittest.TestCase):
         self.assertEqual(response.json(), {"answer": "Agent answer"})
         self.assertEqual(controller.question, "Question")
         self.assertEqual(controller.history, [{"role": "user", "content": "Earlier question"}])
+
+    def test_agent_endpoint_returns_only_answer_without_quiz_field(self):
+        result = AgentRunResult("Here is a general answer.")
+        self.assertFalse(hasattr(result, "quiz"))
+
+        model = RecordingFakeChatModel(
+            messages=iter([AIMessage(content="Here is a general answer.")])
+        )
+        controller = AgentController(model_factory=lambda **_kwargs: model)
+        app = FastAPI()
+        app.include_router(routes.router)
+        with (
+            patch.object(settings, "GEMINI_API_KEY", "mock-agent-key"),
+            patch("app.routes.get_agent_controller", return_value=controller),
+        ):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "Make a Python quiz"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"answer": "Here is a general answer."})
+        self.assertNotIn("quiz", response.json())
 
     def test_agent_endpoint_uses_agent_prompt_not_chat_context_prompt(self):
         answer = "Python is a general-purpose programming language used for many tasks."

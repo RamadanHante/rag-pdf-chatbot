@@ -44,6 +44,7 @@ storage.set(
     __general__: [
       { role: "user", text: "Keep valid message" },
       { role: "assistant", text: 42 },
+      { role: "quiz", quizId: "obsolete-quiz" },
       null,
     ],
     "document-1": "invalid message list",

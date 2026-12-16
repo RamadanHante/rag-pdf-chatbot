@@ -46,6 +46,7 @@ def init_store() -> DocumentStore:
     chat_store = rag.init_chat_store(settings.chat_history_path)
     if agent_registry.get("rag_search") is None:
         agent_registry.register(create_rag_search_tool(_get_document_store))
+
     return store
 
 
@@ -296,7 +297,7 @@ async def agent(req: AgentRequest) -> AgentResponse:
         _ready_document(req.document_id)
     try:
         with selected_document_scope(req.document_id):
-            answer = await get_agent_controller().run(
+            result = await get_agent_controller().run_with_result(
                 req.question,
                 [message.model_dump() for message in req.history],
             )
@@ -306,4 +307,4 @@ async def agent(req: AgentRequest) -> AgentResponse:
         raise HTTPException(503, str(exc)) from exc
     except AgentExecutionError as exc:
         raise HTTPException(502, str(exc)) from exc
-    return AgentResponse(answer=answer)
+    return AgentResponse(answer=result.answer)

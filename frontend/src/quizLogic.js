@@ -36,33 +36,69 @@ export function createInitialQuizState() {
 
 export function quizReducer(state, action) {
   if (action.type === "reset") return createInitialQuizState();
-  if (state.submitted[action.questionId]) return state;
+  if (action.type === "submit-all") {
+    if (
+      !Array.isArray(action.questions) ||
+      !action.questions.every((question) =>
+        isQuestionAnswered(question, state.answers[question.id]),
+      ) ||
+      action.questions.every((question) => state.submitted[question.id])
+    ) {
+      return state;
+    }
+
+    return {
+      ...state,
+      submitted: {
+        ...state.submitted,
+        ...Object.fromEntries(action.questions.map((question) => [question.id, true])),
+      },
+    };
+  }
+
+  const questionId = action.questionId;
+  if (state.submitted[questionId]) return state;
+
+  if (action.type === "answer-immediate") {
+    if (
+      !action.question ||
+      !["single_choice", "true_false"].includes(action.question.type) ||
+      !isQuestionAnswered(action.question, action.answer)
+    ) {
+      return state;
+    }
+    return {
+      ...state,
+      answers: { ...state.answers, [questionId]: action.answer },
+      submitted: { ...state.submitted, [questionId]: true },
+    };
+  }
 
   if (action.type === "set-answer") {
     return {
       ...state,
-      answers: { ...state.answers, [action.questionId]: action.answer },
+      answers: { ...state.answers, [questionId]: action.answer },
     };
   }
 
   if (action.type === "toggle-choice") {
-    const current = state.answers[action.questionId] || [];
+    const current = state.answers[questionId] || [];
     const selected = current.includes(action.choiceId)
       ? current.filter((id) => id !== action.choiceId)
       : [...current, action.choiceId];
     return {
       ...state,
-      answers: { ...state.answers, [action.questionId]: selected },
+      answers: { ...state.answers, [questionId]: selected },
     };
   }
 
   if (action.type === "submit") {
-    if (!isQuestionAnswered(action.question, state.answers[action.questionId])) {
+    if (!isQuestionAnswered(action.question, state.answers[questionId])) {
       return state;
     }
     return {
       ...state,
-      submitted: { ...state.submitted, [action.questionId]: true },
+      submitted: { ...state.submitted, [questionId]: true },
     };
   }
 
@@ -74,7 +110,7 @@ export function getQuestionFeedback(question, state) {
   const correct = isAnswerCorrect(question, state.answers[question.id]);
   return {
     correct,
-    label: correct ? "Correct" : "Not quite",
+    label: correct ? "Correct" : "Wrong",
   };
 }
 

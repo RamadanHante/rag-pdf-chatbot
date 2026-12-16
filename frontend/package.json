@@ -12,7 +12,8 @@
     "test:agent-persistence": "node tests/agent-persistence.test.js",
     "test:appearance": "node tests/appearance-settings.test.js",
     "test:quiz": "node tests/quiz.test.js",
-    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence && npm run test:appearance && npm run test:quiz"
+    "test:quiz-storage": "node tests/quiz-storage.test.js",
+    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence && npm run test:appearance && npm run test:quiz && npm run test:quiz-storage"
   },
   "dependencies": {
     "react": "^18.3.1",

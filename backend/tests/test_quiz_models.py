@@ -65,6 +65,27 @@ class QuizRequestTests(unittest.TestCase):
         self.assertEqual(request.topic, "photosynthesis")
         self.assertEqual(request.question_count, 5)
         self.assertEqual(request.difficulty, "medium")
+        self.assertEqual(request.question_type, "single_choice")
+
+    def test_request_accepts_each_supported_question_type(self):
+        for question_type in ("single_choice", "true_false", "multiple_select"):
+            with self.subTest(question_type=question_type):
+                request = QuizRequest(
+                    source="general",
+                    topic="photosynthesis",
+                    question_type=question_type,
+                )
+                self.assertEqual(request.question_type, question_type)
+
+    def test_request_accepts_question_counts_from_one_through_ten(self):
+        for question_count in (1, 7, 8, 9, 10):
+            with self.subTest(question_count=question_count):
+                request = QuizRequest(
+                    source="general",
+                    topic="photosynthesis",
+                    question_count=question_count,
+                )
+                self.assertEqual(request.question_count, question_count)
 
     def test_valid_selected_pdf_request_does_not_need_a_document_id(self):
         request = QuizRequest(
@@ -91,9 +112,10 @@ class QuizRequestTests(unittest.TestCase):
     def test_request_rejects_invalid_source_settings_and_document_ids(self):
         invalid_payloads = (
             {"source": "all_documents", "topic": "science"},
-            {"source": "selected_pdf", "question_count": 2},
+            {"source": "selected_pdf", "question_count": 0},
             {"source": "selected_pdf", "question_count": 11},
             {"source": "selected_pdf", "difficulty": "expert"},
+            {"source": "selected_pdf", "question_type": "mixed"},
             {"source": "selected_pdf", "document_id": "untrusted-id"},
         )
 
@@ -103,6 +125,13 @@ class QuizRequestTests(unittest.TestCase):
 
 
 class QuizResponseTests(unittest.TestCase):
+    def test_response_accepts_one_question(self):
+        quiz = QuizResponse.model_validate(
+            _valid_quiz(questions=[_question("q1")])
+        )
+
+        self.assertEqual(len(quiz.questions), 1)
+
     def test_valid_single_choice_multiple_select_and_true_false_questions(self):
         quiz = QuizResponse.model_validate(_valid_quiz())
 

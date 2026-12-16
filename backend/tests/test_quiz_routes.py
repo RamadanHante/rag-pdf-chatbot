@@ -3,6 +3,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -133,6 +134,16 @@ class QuizRouteTests(unittest.TestCase):
         )
         self.assertIs(generate.call_args.kwargs["document_store"], self.store)
 
+    def test_requested_question_type_is_passed_to_generation_service(self):
+        with patch("app.routes.generate_quiz", return_value=_quiz_response()) as generate:
+            response = self.client.post(
+                "/api/quiz",
+                json={**self._general_request(), "question_type": "multiple_select"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(generate.call_args.args[0].question_type, "multiple_select")
+
     def test_missing_or_blank_selected_document_header_is_rejected(self):
         with patch("app.routes.generate_quiz") as generate:
             missing = self.client.post("/api/quiz", json=self._pdf_request())
@@ -195,12 +206,17 @@ class QuizRouteTests(unittest.TestCase):
         missing_topic = self.client.post("/api/quiz", json={"source": "general"})
         invalid_count = self.client.post(
             "/api/quiz",
-            json={**self._general_request(), "question_count": 2},
+            json={**self._general_request(), "question_count": 0},
+        )
+        invalid_question_type = self.client.post(
+            "/api/quiz",
+            json={**self._general_request(), "question_type": "mixed"},
         )
 
         self.assertEqual(extra_document_id.status_code, 422)
         self.assertEqual(missing_topic.status_code, 422)
         self.assertEqual(invalid_count.status_code, 422)
+        self.assertEqual(invalid_question_type.status_code, 422)
 
     def test_empty_pdf_retrieval_maps_to_422(self):
         with patch("app.rag.retrieve_chunks_for_document", return_value=[]):
@@ -243,10 +259,10 @@ class QuizRouteTests(unittest.TestCase):
         }
 
         class FakeAgentController:
-            async def run(self, question, history):
+            async def run_with_result(self, question, history):
                 self.question = question
                 self.history = history
-                return "Agent answer"
+                return SimpleNamespace(answer="Agent answer")
 
         controller = FakeAgentController()
         with (

@@ -2,6 +2,7 @@
 import json
 import logging
 import threading
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Optional, Sequence
 
 from .config import settings
@@ -55,6 +56,11 @@ class AgentConfigurationError(RuntimeError):
 
 class AgentExecutionError(RuntimeError):
     """Raised when the agent cannot safely complete a request."""
+
+
+@dataclass(frozen=True)
+class AgentRunResult:
+    answer: str
 
 
 class ToolRegistry:
@@ -141,7 +147,8 @@ class AgentController:
         self._bound_registry_version = -1
         self._initialization_lock = threading.RLock()
 
-    def _get_bound_model(self) -> Any:
+    def get_generation_model(self) -> Any:
+        """Return the cached, unbound model for tools that need generation."""
         if not settings.GEMINI_API_KEY:
             raise AgentConfigurationError(
                 "Agent Mode requires GEMINI_API_KEY to be configured on the server."
@@ -169,14 +176,18 @@ class AgentController:
                     raise AgentConfigurationError(
                         "Gemini Agent Mode could not be initialized. Check the server's Gemini configuration."
                     ) from exc
+            return self._model
 
+    def _get_bound_model(self) -> Any:
+        model = self.get_generation_model()
+        with self._initialization_lock:
             registry_version, tools = self.registry.snapshot()
             if (
                 self._bound_model is None
                 or self._bound_registry_version != registry_version
             ):
                 try:
-                    self._bound_model = self._model.bind_tools(list(tools))
+                    self._bound_model = model.bind_tools(list(tools))
                     self._bound_registry_version = registry_version
                 except Exception as exc:
                     log.warning(
@@ -227,6 +238,12 @@ class AgentController:
     async def run(
         self, question: str, history: Sequence[dict[str, str]] = ()
     ) -> str:
+        """Run Agent Mode and return its ordinary conversational answer."""
+        return (await self.run_with_result(question, history)).answer
+
+    async def run_with_result(
+        self, question: str, history: Sequence[dict[str, str]] = ()
+    ) -> AgentRunResult:
         from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 
         messages = self._validated_messages(question, history)
@@ -256,7 +273,7 @@ class AgentController:
                 answer = self._answer_text(response.content)
                 if not answer:
                     raise AgentExecutionError("Gemini Agent Mode returned an empty answer.")
-                return answer
+                return AgentRunResult(answer=answer)
 
             for call in tool_calls:
                 call_id = call.get("id")

@@ -114,15 +114,25 @@ def _gemini_retry_delay(attempt: int, response: Optional[httpx.Response] = None)
     )
 
 
-def _generate_gemini_content(contents: List[dict], system_prompt: str) -> str:
+def _generate_gemini_content(
+    contents: List[dict],
+    system_prompt: str,
+    *,
+    max_output_tokens: Optional[int] = None,
+) -> str:
     if not settings.GEMINI_API_KEY:
         raise LLMError(
             "The server has no Gemini API key configured. Set GEMINI_API_KEY in backend/.env.", 503
         )
+    output_token_limit = (
+        settings.LLM_MAX_TOKENS
+        if max_output_tokens is None
+        else max_output_tokens
+    )
     body = {
         "system_instruction": {"parts": [{"text": system_prompt}]},
         "contents": contents,
-        "generationConfig": {"maxOutputTokens": settings.LLM_MAX_TOKENS, "temperature": 0.2},
+        "generationConfig": {"maxOutputTokens": output_token_limit, "temperature": 0.2},
     }
     retryable_statuses = {408, 429, 500, 502, 503, 504}
     resp = None
@@ -191,6 +201,12 @@ def _generate_gemini_content(contents: List[dict], system_prompt: str) -> str:
     try:
         data = resp.json()
         cand = data["candidates"][0]
+        if cand.get("finishReason") == "MAX_TOKENS":
+            log.warning(
+                "Gemini response reached the output token limit (model=%s, limit=%s)",
+                settings.GEMINI_MODEL,
+                output_token_limit,
+            )
         text = "".join(p.get("text", "") for p in cand["content"]["parts"]).strip()
     except (KeyError, IndexError, ValueError, TypeError):
         raise LLMError(
@@ -201,13 +217,19 @@ def _generate_gemini_content(contents: List[dict], system_prompt: str) -> str:
     return text
 
 
-def generate_gemini_text(prompt: str, system_prompt: str) -> str:
+def generate_gemini_text(
+    prompt: str,
+    system_prompt: str,
+    *,
+    max_output_tokens: Optional[int] = None,
+) -> str:
     """Generate plain text with the shared Gemini settings and retry handling."""
     if not prompt.strip() or not system_prompt.strip():
         raise LLMError("Gemini requires a nonempty prompt.", 400)
     return _generate_gemini_content(
         [{"role": "user", "parts": [{"text": prompt}]}],
         system_prompt,
+        max_output_tokens=max_output_tokens,
     )
 
 

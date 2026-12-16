@@ -2,7 +2,7 @@
 
 Upload a text-based PDF, ask questions, and get answers grounded in its contents with page references.
 
-- **Frontend:** React + Vite, Classic Sidebar layout (Chat / Documents / Settings / About)
+- **Frontend:** React + Vite, Classic Sidebar layout (Chat / Quiz / Documents / Settings / About)
 - **Backend:** Python FastAPI
 - **Vector store:** ChromaDB (persistent, on disk)
 - **Answers:** Google Gemini by default; Anthropic Claude is also supported (keys stay on the server)
@@ -64,6 +64,10 @@ Chat history stores ordered user messages, assistant messages, and assistant sou
 1. Upload a PDF (Chat or Documents screen). Wait for **Ready**.
 2. Ask a question. Sources (document + page) appear under each answer.
 3. Switch, replace or remove documents on the Documents screen. Removing deletes the PDF and its indexed chunks.
+
+## Quiz library
+
+Open **Quiz** in the sidebar to generate a 1–10 question quiz from a general topic or a ready PDF. Choose single-choice, True/False or multiple-select questions, and select immediate or end-of-quiz feedback. Generated quizzes, answers, feedback, scores and the active quiz are saved in this browser's IndexedDB, so you can return to them after navigating away or refreshing. Quiz history is separate from chat history and can be deleted from the Quiz page.
 
 ## Configuration (`backend/.env`)
 

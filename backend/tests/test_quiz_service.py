@@ -11,10 +11,12 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.config import settings
+from app.llm import generate_gemini_text
 from app.quiz_models import QuizRequest
 from app.quiz_service import (
     MAX_CHARS_PER_PDF_CHUNK,
     MAX_PDF_RETRIEVAL_CHUNKS,
+    QUIZ_MAX_OUTPUT_TOKENS,
     QuizGenerationError,
     generate_general_quiz,
     generate_quiz,
@@ -22,62 +24,57 @@ from app.quiz_service import (
 from app.storage import DocumentStore, PROCESSING, READY
 
 
-def _valid_quiz(question_count: int = 3) -> dict:
-    questions = [
-        {
-            "id": "q1",
-            "type": "single_choice",
-            "prompt": "Which gas do plants absorb during photosynthesis?",
-            "choices": [
-                {"id": "a", "text": "Carbon dioxide"},
-                {"id": "b", "text": "Oxygen"},
-            ],
-            "correct_answer": "a",
-            "explanation": "Plants take in carbon dioxide during photosynthesis.",
-            "source_pages": [],
-        },
-        {
-            "id": "q2",
-            "type": "multiple_select",
-            "prompt": "Which are products of photosynthesis?",
-            "choices": [
-                {"id": "a", "text": "Glucose"},
-                {"id": "b", "text": "Oxygen"},
-                {"id": "c", "text": "Nitrogen"},
-            ],
-            "correct_answer": ["a", "b"],
-            "explanation": "Photosynthesis produces glucose and oxygen.",
-            "source_pages": [],
-        },
-        {
-            "id": "q3",
-            "type": "true_false",
-            "prompt": "Chlorophyll helps plants capture light energy.",
-            "correct_answer": True,
-            "explanation": "Chlorophyll absorbs light used in photosynthesis.",
-            "source_pages": [],
-        },
-    ]
-    while len(questions) < question_count:
-        questions.append(
+def _valid_quiz(
+    question_count: int = 3, question_type: str = "single_choice"
+) -> dict:
+    question = {
+        "id": "q1",
+        "prompt": "Which gas do plants absorb during photosynthesis?",
+        "explanation": "Plants take in carbon dioxide during photosynthesis.",
+        "source_pages": [],
+    }
+    if question_type == "single_choice":
+        question.update(
             {
-                **questions[(len(questions)) % 3],
-                "id": f"q{len(questions) + 1}",
+                "type": question_type,
+                "choices": [
+                    {"id": "a", "text": "Carbon dioxide"},
+                    {"id": "b", "text": "Oxygen"},
+                ],
+                "correct_answer": "a",
             }
         )
+    elif question_type == "true_false":
+        question.update({"type": question_type, "correct_answer": True})
+    else:
+        question.update(
+            {
+                "type": question_type,
+                "choices": [
+                    {"id": "a", "text": "Glucose"},
+                    {"id": "b", "text": "Oxygen"},
+                    {"id": "c", "text": "Nitrogen"},
+                ],
+                "correct_answer": ["a", "b"],
+            }
+        )
+    questions = [{**question, "id": f"q{index + 1}"} for index in range(question_count)]
     return {
         "title": "Photosynthesis quiz",
         "source": {"type": "general", "topic": "photosynthesis"},
-        "questions": questions[:question_count],
+        "questions": questions,
     }
 
 
-def _request(question_count: int = 3) -> QuizRequest:
+def _request(
+    question_count: int = 3, question_type: str = "single_choice"
+) -> QuizRequest:
     return QuizRequest(
         source="general",
         topic="photosynthesis",
         question_count=question_count,
         difficulty="medium",
+        question_type=question_type,
     )
 
 
@@ -89,21 +86,57 @@ def _gemini_response(text: str) -> httpx.Response:
 
 
 class GeneralQuizServiceTests(unittest.TestCase):
-    def test_generates_valid_quiz_with_all_question_types_and_requested_count(self):
-        payload = _valid_quiz(5)
-        response_text = json.dumps(payload)
-        with patch("app.quiz_service.generate_gemini_text", return_value=response_text) as generate:
-            quiz = generate_general_quiz(_request(5))
+    def test_generates_boundary_question_counts(self):
+        for question_count in (1, 7, 8, 9, 10):
+            with self.subTest(question_count=question_count):
+                with patch(
+                    "app.quiz_service.generate_gemini_text",
+                    return_value=json.dumps(_valid_quiz(question_count)),
+                ):
+                    quiz = generate_general_quiz(_request(question_count))
 
-        self.assertEqual(len(quiz.questions), 5)
-        self.assertEqual(
-            {question.type for question in quiz.questions[:3]},
-            {"single_choice", "multiple_select", "true_false"},
-        )
-        self.assertEqual(quiz.source.type, "general")
-        self.assertEqual(quiz.source.topic, "photosynthesis")
-        generate.assert_called_once()
-        self.assertIn("Question count: exactly 5", generate.call_args.args[0])
+                self.assertEqual(len(quiz.questions), question_count)
+
+    def test_generates_only_the_requested_type_and_exact_question_count(self):
+        for question_type in ("single_choice", "true_false", "multiple_select"):
+            with self.subTest(question_type=question_type):
+                response_text = json.dumps(_valid_quiz(5, question_type))
+                with patch(
+                    "app.quiz_service.generate_gemini_text",
+                    return_value=response_text,
+                ) as generate:
+                    quiz = generate_general_quiz(_request(5, question_type))
+
+                self.assertEqual(len(quiz.questions), 5)
+                self.assertEqual(
+                    {question.type for question in quiz.questions},
+                    {question_type},
+                )
+                self.assertEqual(quiz.source.type, "general")
+                self.assertEqual(quiz.source.topic, "photosynthesis")
+                generate.assert_called_once()
+                prompt = generate.call_args.args[0]
+                self.assertIn("Question count: exactly 5", prompt)
+                self.assertIn(f"Question type: {question_type}", prompt)
+
+    def test_mixed_question_types_get_one_repair_attempt(self):
+        mixed = _valid_quiz()
+        mixed["questions"][1] = {
+            "id": "q2",
+            "type": "true_false",
+            "prompt": "The Sun is a star.",
+            "correct_answer": True,
+            "explanation": "The Sun is a star.",
+            "source_pages": [],
+        }
+        with patch(
+            "app.quiz_service.generate_gemini_text",
+            side_effect=[json.dumps(mixed), json.dumps(_valid_quiz())],
+        ) as generate:
+            quiz = generate_general_quiz(_request())
+
+        self.assertEqual({question.type for question in quiz.questions}, {"single_choice"})
+        self.assertEqual(generate.call_count, 2)
 
     def test_parses_json_inside_markdown_code_fence(self):
         fenced_json = f"```json\n{json.dumps(_valid_quiz())}\n```"
@@ -122,6 +155,23 @@ class GeneralQuizServiceTests(unittest.TestCase):
         self.assertEqual(len(quiz.questions), 3)
         self.assertEqual(generate.call_count, 2)
         self.assertIn("previous candidate", generate.call_args.args[0])
+
+    def test_truncated_json_gets_one_repair_attempt_with_quiz_token_budget(self):
+        partial_response = '{"title": "Photosynthesis quiz", "questions": [{"id": "q1"'
+        with patch(
+            "app.quiz_service.generate_gemini_text",
+            side_effect=[partial_response, json.dumps(_valid_quiz())],
+        ) as generate:
+            quiz = generate_general_quiz(_request())
+
+        self.assertEqual(len(quiz.questions), 3)
+        self.assertEqual(generate.call_count, 2)
+        self.assertTrue(
+            all(
+                call.kwargs["max_output_tokens"] == QUIZ_MAX_OUTPUT_TOKENS
+                for call in generate.call_args_list
+            )
+        )
 
     def test_invalid_answer_reference_gets_one_repair_attempt(self):
         invalid = _valid_quiz()
@@ -196,9 +246,59 @@ class GeneralQuizServiceTests(unittest.TestCase):
         self.assertEqual(kwargs["headers"]["x-goog-api-key"], "quiz-test-key")
         self.assertEqual(kwargs["timeout"], 17)
         body = kwargs["json"]
-        self.assertEqual(body["generationConfig"]["maxOutputTokens"], 321)
+        self.assertEqual(
+            body["generationConfig"]["maxOutputTokens"],
+            QUIZ_MAX_OUTPUT_TOKENS,
+        )
         self.assertNotIn("responseMimeType", body["generationConfig"])
         self.assertNotIn("responseSchema", body["generationConfig"])
+
+    def test_non_quiz_gemini_calls_keep_the_configured_output_limit(self):
+        with (
+            patch.object(settings, "GEMINI_API_KEY", "quiz-test-key"),
+            patch.object(settings, "LLM_MAX_TOKENS", 321),
+            patch(
+                "app.llm.httpx.post",
+                return_value=_gemini_response("ordinary answer"),
+            ) as post,
+        ):
+            response_text = generate_gemini_text("prompt", "system")
+
+        self.assertEqual(response_text, "ordinary answer")
+        self.assertEqual(
+            post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"],
+            321,
+        )
+
+    def test_gemini_max_token_finish_reason_is_logged_safely(self):
+        response = httpx.Response(
+            200,
+            json={
+                "candidates": [{
+                    "finishReason": "MAX_TOKENS",
+                    "content": {"parts": [{"text": "partial response"}]},
+                }],
+            },
+        )
+        with (
+            patch.object(settings, "GEMINI_API_KEY", "quiz-test-key"),
+            patch.object(settings, "GEMINI_MODEL", "quiz-test-model"),
+            patch("app.llm.httpx.post", return_value=response) as post,
+            self.assertLogs("rag.llm", level="WARNING") as logs,
+        ):
+            response_text = generate_gemini_text(
+                "prompt",
+                "system",
+                max_output_tokens=QUIZ_MAX_OUTPUT_TOKENS,
+            )
+
+        self.assertEqual(response_text, "partial response")
+        self.assertIn("output token limit", logs.output[0])
+        self.assertNotIn("partial response", logs.output[0])
+        self.assertEqual(
+            post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"],
+            QUIZ_MAX_OUTPUT_TOKENS,
+        )
 
     def test_provider_failure_is_wrapped_without_exposing_provider_details(self):
         with (
@@ -245,12 +345,17 @@ class SelectedPdfQuizServiceTests(unittest.TestCase):
         return self.store.update(document["id"], status=status, pages=8)
 
     @staticmethod
-    def _request(topic: str | None = None, question_count: int = 3) -> QuizRequest:
+    def _request(
+        topic: str | None = None,
+        question_count: int = 3,
+        question_type: str = "single_choice",
+    ) -> QuizRequest:
         return QuizRequest(
             source="selected_pdf",
             topic=topic,
             question_count=question_count,
             difficulty="medium",
+            question_type=question_type,
         )
 
     @staticmethod
@@ -262,8 +367,11 @@ class SelectedPdfQuizServiceTests(unittest.TestCase):
         ]
 
     @staticmethod
-    def _pdf_quiz(page_refs: list[list[int]] | None = None) -> dict:
-        quiz = _valid_quiz()
+    def _pdf_quiz(
+        page_refs: list[list[int]] | None = None,
+        question_type: str = "single_choice",
+    ) -> dict:
+        quiz = _valid_quiz(question_type=question_type)
         quiz.pop("source")
         if page_refs is None:
             page_refs = [[2], [4], [6]]
@@ -317,6 +425,21 @@ class SelectedPdfQuizServiceTests(unittest.TestCase):
         self.assertEqual(quiz.source.type, "selected_pdf")
         self.assertIn("mitochondria", retrieve.call_args.args[1])
         self.assertIn("mitochondria", generate.call_args.args[0])
+
+    def test_selected_pdf_prompt_requests_only_the_selected_question_type(self):
+        request = self._request(question_type="true_false")
+        output = self._pdf_quiz([[2], [4], [6]], "true_false")
+        with (
+            patch("app.rag.retrieve_chunks_for_document", return_value=self._evidence()),
+            patch(
+                "app.quiz_service.generate_gemini_text",
+                return_value=json.dumps(output),
+            ) as generate,
+        ):
+            quiz = self._generate_pdf(request)
+
+        self.assertEqual({question.type for question in quiz.questions}, {"true_false"})
+        self.assertIn("Question type: true_false", generate.call_args.args[0])
 
     def test_retrieval_receives_only_the_selected_document(self):
         other_document = self._create_document("Other guide.pdf")

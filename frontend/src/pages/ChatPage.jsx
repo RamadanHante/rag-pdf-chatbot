@@ -4,8 +4,6 @@ import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
 import UploadPanel from "../components/UploadPanel.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
-import QuizGenerator from "../components/QuizGenerator.jsx";
-import QuizCard from "../components/QuizCard.jsx";
 
 function Sources({ sources }) {
   if (!sources?.length) return null;
@@ -31,18 +29,16 @@ function Sources({ sources }) {
 export default function ChatPage({
   documents, activeDoc, uploads, uploadFile, dismissUpload, selectDocument,
   messages, sending, historyLoading, clearing, mode = "normal", onModeChange = () => {},
-  onAsk, onClear, onGoDocuments, quiz = null, quizKey = "", quizLoading = false,
-  quizError = "", onGenerateQuiz = () => {}, onRetryQuiz = () => {},
+  onAsk, onClear, onGoDocuments,
 }) {
   const [text, setText] = useState("");
-  const [quizOpen, setQuizOpen] = useState(false);
   const endRef = useRef(null);
   const ready = activeDoc?.status === "ready";
   const hasAnyDoc = documents.length > 0;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, sending, quiz, quizLoading]);
+  }, [messages, sending]);
 
   const suggestions = [
     "Summarize the key points",
@@ -105,25 +101,7 @@ export default function ChatPage({
             {clearing ? "Clearing…" : "Clear conversation"}
           </button>
         )}
-        <button
-          className="btn quiz-toggle"
-          type="button"
-          aria-expanded={quizOpen}
-          onClick={() => setQuizOpen((open) => !open)}
-        >
-          {quizOpen ? "Close quiz" : "Create quiz"}
-        </button>
       </div>
-
-      {quizOpen && (
-        <QuizGenerator
-          activeDoc={activeDoc}
-          loading={quizLoading}
-          error={quizError}
-          onGenerate={onGenerateQuiz}
-          onRetry={onRetryQuiz}
-        />
-      )}
 
       {activeDoc?.status === "failed" && (
         <div className="banner err">{activeDoc.error || "This document could not be processed."}</div>
@@ -141,7 +119,7 @@ export default function ChatPage({
         {historyLoading && (
           <div className="notice"><span className="spinner" /> Loading saved conversation…</div>
         )}
-        {!messages.length && !quiz && !quizLoading && (
+        {!messages.length && (
           <div className="empty">
             {mode === "agent" ? (
               <>
@@ -228,16 +206,6 @@ export default function ChatPage({
               </div>
             </div>
           )
-        )}
-        {quizLoading && (
-          <div className="quiz-loading notice" role="status">
-            <span className="spinner" /> Generating your quiz…
-          </div>
-        )}
-        {quiz && (
-          <div className="quiz-message">
-            <QuizCard key={quizKey} quiz={quiz} />
-          </div>
         )}
         {sending && (
           <div className="msg assistant">
