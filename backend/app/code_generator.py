@@ -62,6 +62,17 @@ _COMMON_PREAMBLE = re.compile(
     r"i(?:'ve| have) (?:written|created|generated)\b[^\r\n]*)\r?\n",
     re.IGNORECASE,
 )
+_NON_RENDERING_HTML_ELEMENTS = {
+    "base",
+    "head",
+    "html",
+    "link",
+    "meta",
+    "script",
+    "style",
+    "template",
+    "title",
+}
 
 SYSTEM_PROMPT = """You generate source code only.
 Return a complete, readable source file in the requested programming language.
@@ -139,17 +150,19 @@ def _response_text(response: Any) -> str:
 class _HTMLInspector(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
-        self.has_element = False
+        self.has_renderable_element = False
 
     def handle_starttag(
-        self, _tag: str, _attrs: list[tuple[str, Optional[str]]]
+        self, tag: str, _attrs: list[tuple[str, Optional[str]]]
     ) -> None:
-        self.has_element = True
+        if tag not in _NON_RENDERING_HTML_ELEMENTS:
+            self.has_renderable_element = True
 
     def handle_startendtag(
-        self, _tag: str, _attrs: list[tuple[str, Optional[str]]]
+        self, tag: str, _attrs: list[tuple[str, Optional[str]]]
     ) -> None:
-        self.has_element = True
+        if tag not in _NON_RENDERING_HTML_ELEMENTS:
+            self.has_renderable_element = True
 
 
 def _strip_common_preamble(text: str) -> str:
@@ -165,9 +178,9 @@ def _validate_source(text: str, language: str) -> None:
             inspector = _HTMLInspector()
             inspector.feed(text)
             inspector.close()
-            if not inspector.has_element:
+            if not inspector.has_renderable_element:
                 raise CodeGenerationResponseError(
-                    "The generator returned no HTML elements. Please retry."
+                    "The generator returned no previewable HTML content. Please retry."
                 )
         elif normalized_language == "css":
             if not re.search(r"\{[^{}]*\}", text, re.DOTALL):
@@ -218,6 +231,19 @@ def _source_only(text: str, language: str) -> str:
     return text
 
 
+def _response_was_truncated(response: Any) -> bool:
+    metadata = getattr(response, "response_metadata", None)
+    if not isinstance(metadata, dict):
+        return False
+    finish_reason = metadata.get("finish_reason", metadata.get("finishReason"))
+    if not isinstance(finish_reason, str):
+        finish_reason = getattr(finish_reason, "name", "")
+    return str(finish_reason).upper().replace(" ", "_") in {
+        "MAX_TOKENS",
+        "MAX_OUTPUT_TOKENS",
+    }
+
+
 async def generate_code(
     instructions: str,
     language: str,
@@ -247,6 +273,16 @@ async def generate_code(
         f"{request.instructions.strip()}\n\n"
         f"Return only the complete {normalized_language} source code."
     )
+    if normalized_language.lower() == "html":
+        prompt += (
+            "\nFor web pages, include CSS in this HTML document and do not add "
+            "JavaScript, script elements, event-handler attributes, Markdown, "
+            "or other languages unless the user explicitly requests them. For "
+            "multi-page interfaces, keep all views in this one document and "
+            "implement navigation with one radio group named navigation, unique "
+            "radio IDs, associated visible labels, and CSS; "
+            "do not link to separate page files."
+        )
     if request.current_code is not None:
         prompt += (
             "\nRevise the existing source according to the requirements. Return "
@@ -290,6 +326,11 @@ async def generate_code(
         raise CodeGenerationUnavailable(
             "Code generation is temporarily unavailable. Please try again."
         ) from exc
+
+    if _response_was_truncated(response):
+        raise CodeGenerationResponseError(
+            "The generated source was truncated by the model. Please retry with a smaller request."
+        )
 
     code = _source_only(_response_text(response), normalized_language)
     return code, normalized_language

@@ -352,7 +352,7 @@ async def generate_code_endpoint(
         code, language = await generate_code(
             req.instructions,
             req.language,
-            lambda: get_agent_controller().get_generation_model(),
+            lambda: get_agent_controller().get_code_generation_model(),
             current_code=req.current_code,
         )
     except AgentConfigurationError as exc:

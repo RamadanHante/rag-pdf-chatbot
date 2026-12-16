@@ -73,6 +73,8 @@ export default function CoderPage({ activeDocument = null }) {
   const [projectLoadError, setProjectLoadError] = useState("");
   const [saveStatuses, setSaveStatuses] = useState({});
   const [storageMessage, setStorageMessage] = useState("");
+  const [generatePanelExpanded, setGeneratePanelExpanded] = useState(true);
+  const [projectsPanelExpanded, setProjectsPanelExpanded] = useState(true);
   const [instructions, setInstructions] = useState("");
   const [language, setLanguage] = useState("HTML");
   const [otherLanguage, setOtherLanguage] = useState("");
@@ -93,6 +95,7 @@ export default function CoderPage({ activeDocument = null }) {
   const saveQueueRef = useRef(Promise.resolve());
   const autosaveTimersRef = useRef(new Map());
   const projectSelectionRequestRef = useRef(0);
+  const hasGeneratedProjectRef = useRef(false);
 
   const activeProject = projects.find((project) => project.id === activeProjectId) || null;
   const selectedLanguage = language === "Other" ? otherLanguage.trim() : language;
@@ -330,6 +333,10 @@ export default function CoderPage({ activeDocument = null }) {
         language: result.language,
         code: result.code,
       });
+      if (!hasGeneratedProjectRef.current) {
+        hasGeneratedProjectRef.current = true;
+        setGeneratePanelExpanded(false);
+      }
       replaceProjects([project, ...projectsRef.current]);
       setGenerationError("");
       setPreviewOpen(false);
@@ -515,142 +522,174 @@ export default function CoderPage({ activeDocument = null }) {
         </div>
       </header>
 
-      <div className="coder-layout">
-        <aside className="coder-project-sidebar" aria-label="Saved code projects">
-          <div className="coder-projects-header">
-            <h2>Projects</h2>
-            <button
-              className="btn small-btn"
-              type="button"
-              onClick={createBlankProject}
-              disabled={loadingProjects}
+      <div className="coder-top-panels">
+        <section className="coder-form-panel">
+          <button
+            className="coder-panel-toggle"
+            type="button"
+            aria-expanded={generatePanelExpanded}
+            aria-controls="coder-generate-panel"
+            onClick={() => setGeneratePanelExpanded((expanded) => !expanded)}
+          >
+            <span>Generate a new project</span>
+            <span aria-hidden="true">{generatePanelExpanded ? "−" : "+"}</span>
+          </button>
+          {generatePanelExpanded && (
+            <form
+              className="coder-form"
+              id="coder-generate-panel"
+              onSubmit={generateProject}
             >
-              New project
-            </button>
-          </div>
-          {projectLoadError && <p className="coder-error" role="alert">{projectLoadError}</p>}
-          {storageMessage && <p className="coder-error" role="alert">{storageMessage}</p>}
-          {loadingProjects ? (
-            <p className="muted small">Loading projects…</p>
-          ) : projects.length ? (
-            <div className="coder-project-list">
-              {projects.map((project) => (
-                <div className="coder-project-row" key={project.id}>
-                  {renamingProjectId === project.id ? (
-                    <form
-                      className="coder-rename-form"
-                      onSubmit={(event) => renameProject(event, project.id)}
-                    >
-                      <input
-                        aria-label={`Rename ${project.name}`}
-                        maxLength={MAX_PROJECT_NAME_LENGTH}
-                        value={renameDraft}
-                        onChange={(event) => setRenameDraft(event.target.value)}
-                        autoFocus
-                      />
-                      <button className="btn small-btn" type="submit" disabled={!renameDraft.trim()}>
-                        Save
-                      </button>
-                      <button
-                        className="btn small-btn"
-                        type="button"
-                        onClick={() => setRenamingProjectId(null)}
-                      >
-                        Cancel
-                      </button>
-                    </form>
-                  ) : (
-                    <>
-                      <button
-                        className={`coder-project-select${project.id === activeProjectId ? " active" : ""}`}
-                        type="button"
-                        aria-current={project.id === activeProjectId ? "page" : undefined}
-                        onClick={() => selectProject(project.id)}
-                      >
-                        <strong>{project.name}</strong>
-                        <span>{project.language}</span>
-                      </button>
-                      <div className="coder-project-actions">
-                        <button
-                          className="btn small-btn"
-                          type="button"
-                          aria-label={`Rename ${project.name}`}
-                          onClick={() => beginRename(project)}
+              <label htmlFor="coder-instructions">Describe your project</label>
+              <textarea
+                id="coder-instructions"
+                value={instructions}
+                maxLength={4000}
+                rows={4}
+                placeholder="Describe the program, page, or feature you need…"
+                onChange={(event) => setInstructions(event.target.value)}
+                disabled={generationLoading}
+              />
+              <div className="coder-form-controls">
+                <label htmlFor="coder-language">Programming language</label>
+                <select
+                  id="coder-language"
+                  value={language}
+                  onChange={(event) => setLanguage(event.target.value)}
+                  disabled={generationLoading}
+                >
+                  {LANGUAGES.map((item) => (
+                    <option key={item} value={item}>{item}</option>
+                  ))}
+                </select>
+                {language === "Other" && (
+                  <input
+                    aria-label="Other programming language"
+                    maxLength={40}
+                    value={otherLanguage}
+                    placeholder="Enter a language"
+                    onChange={(event) => setOtherLanguage(event.target.value)}
+                    disabled={generationLoading}
+                  />
+                )}
+                <button
+                  className="btn primary coder-generate"
+                  type="submit"
+                  disabled={
+                    loadingProjects ||
+                    generationLoading ||
+                    !instructions.trim() ||
+                    !selectedLanguage
+                  }
+                >
+                  {generationLoading
+                    ? "Generating…"
+                    : generationError
+                      ? "Retry generation"
+                      : "Generate project"}
+                </button>
+              </div>
+              {generationError && <p className="coder-error" role="alert">{generationError}</p>}
+            </form>
+          )}
+        </section>
+
+        <aside className="coder-project-sidebar" aria-label="Saved code projects">
+          <button
+            className="coder-panel-toggle"
+            type="button"
+            aria-expanded={projectsPanelExpanded}
+            aria-controls="coder-project-panel"
+            onClick={() => setProjectsPanelExpanded((expanded) => !expanded)}
+          >
+            <span>Projects</span>
+            <span aria-hidden="true">{projectsPanelExpanded ? "−" : "+"}</span>
+          </button>
+          {projectsPanelExpanded && (
+            <div className="coder-project-panel-content" id="coder-project-panel">
+              <button
+                className="btn small-btn coder-new-project"
+                type="button"
+                onClick={createBlankProject}
+                disabled={loadingProjects}
+              >
+                New project
+              </button>
+              {projectLoadError && <p className="coder-error" role="alert">{projectLoadError}</p>}
+              {storageMessage && <p className="coder-error" role="alert">{storageMessage}</p>}
+              {loadingProjects ? (
+                <p className="muted small">Loading projects…</p>
+              ) : projects.length ? (
+                <div className="coder-project-list">
+                  {projects.map((project) => (
+                    <div className="coder-project-row" key={project.id}>
+                      {renamingProjectId === project.id ? (
+                        <form
+                          className="coder-rename-form"
+                          onSubmit={(event) => renameProject(event, project.id)}
                         >
-                          Rename
-                        </button>
-                        <button
-                          className="btn small-btn"
-                          type="button"
-                          aria-label={`Delete ${project.name}`}
-                          onClick={() => deleteProject(project)}
-                        >
-                          Delete
-                        </button>
-                      </div>
-                    </>
-                  )}
+                          <input
+                            aria-label={`Rename ${project.name}`}
+                            maxLength={MAX_PROJECT_NAME_LENGTH}
+                            value={renameDraft}
+                            onChange={(event) => setRenameDraft(event.target.value)}
+                            autoFocus
+                          />
+                          <button className="btn small-btn" type="submit" disabled={!renameDraft.trim()}>
+                            Save
+                          </button>
+                          <button
+                            className="btn small-btn"
+                            type="button"
+                            onClick={() => setRenamingProjectId(null)}
+                          >
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <>
+                          <button
+                            className={`coder-project-select${project.id === activeProjectId ? " active" : ""}`}
+                            type="button"
+                            aria-current={project.id === activeProjectId ? "page" : undefined}
+                            onClick={() => selectProject(project.id)}
+                          >
+                            <strong>{project.name}</strong>
+                            <span>{project.language}</span>
+                          </button>
+                          <div className="coder-project-actions">
+                            <button
+                              className="btn small-btn"
+                              type="button"
+                              aria-label={`Rename ${project.name}`}
+                              onClick={() => beginRename(project)}
+                            >
+                              Rename
+                            </button>
+                            <button
+                              className="btn small-btn"
+                              type="button"
+                              aria-label={`Delete ${project.name}`}
+                              onClick={() => deleteProject(project)}
+                            >
+                              Delete
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  ))}
                 </div>
-              ))}
+              ) : (
+                <p className="muted small">No saved projects yet. Generate or create a project to get started.</p>
+              )}
             </div>
-          ) : (
-            <p className="muted small">No saved projects yet. Generate or create a project to get started.</p>
           )}
         </aside>
+      </div>
 
+      <div className="coder-layout">
         <div className="coder-main">
-          <form className="coder-form" onSubmit={generateProject}>
-            <label htmlFor="coder-instructions">Generate a new project</label>
-            <textarea
-              id="coder-instructions"
-              value={instructions}
-              maxLength={4000}
-              rows={4}
-              placeholder="Describe the program, page, or feature you need…"
-              onChange={(event) => setInstructions(event.target.value)}
-              disabled={generationLoading}
-            />
-            <div className="coder-form-controls">
-              <label htmlFor="coder-language">Programming language</label>
-              <select
-                id="coder-language"
-                value={language}
-                onChange={(event) => setLanguage(event.target.value)}
-                disabled={generationLoading}
-              >
-                {LANGUAGES.map((item) => (
-                  <option key={item} value={item}>{item}</option>
-                ))}
-              </select>
-              {language === "Other" && (
-                <input
-                  aria-label="Other programming language"
-                  maxLength={40}
-                  value={otherLanguage}
-                  placeholder="Enter a language"
-                  onChange={(event) => setOtherLanguage(event.target.value)}
-                  disabled={generationLoading}
-                />
-              )}
-              <button
-                className="btn primary coder-generate"
-                type="submit"
-                disabled={
-                  loadingProjects ||
-                  generationLoading ||
-                  !instructions.trim() ||
-                  !selectedLanguage
-                }
-              >
-                {generationLoading
-                  ? "Generating…"
-                  : generationError
-                    ? "Retry generation"
-                    : "Generate project"}
-              </button>
-            </div>
-            {generationError && <p className="coder-error" role="alert">{generationError}</p>}
-          </form>
 
           {activeProject ? (
             <section className="coder-output" aria-label="Code project editor">
@@ -681,7 +720,16 @@ export default function CoderPage({ activeDocument = null }) {
                     <button
                       className="btn small-btn"
                       type="button"
-                      onClick={() => setPreviewOpen((open) => !open)}
+                      onClick={() => {
+                        if (!previewOpen) {
+                          setPreviewDraft({
+                            projectId: activeProject.id,
+                            code: activeProject.code,
+                            language: activeProject.language,
+                          });
+                        }
+                        setPreviewOpen((open) => !open);
+                      }}
                     >
                       {previewOpen ? "Close preview" : "Preview"}
                     </button>

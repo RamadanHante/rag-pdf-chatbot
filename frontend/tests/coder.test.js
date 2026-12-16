@@ -7,9 +7,11 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer } from "./createTestServer.js";
 import {
   copyCodeToClipboard,
+  extractHtmlCssSource,
   MAX_PREVIEW_CODE_LENGTH,
   normalizeCodeLanguage,
 } from "../src/coderHelpers.js";
+import { createProjectRecord } from "../src/services/codeProjectStorage.js";
 
 const server = await createTestServer();
 const originalFetch = globalThis.fetch;
@@ -57,12 +59,142 @@ try {
   assert.equal(requests[1].url, "/api/code/improve");
   assert.deepEqual(JSON.parse(requests[1].options.body), improvementPayload);
 
+  const generatedProjectCases = [
+    {
+      prompt: "Create a YouTube-like page with HTML and CSS only. Do not add any other code or scripts.",
+      language: "HTML",
+      code: "<!doctype html><html><head><style>body{margin:0}main{display:grid}</style></head><body><header>YouTube</header><main><h1>Video feed</h1></main></body></html>",
+      visible: "Video feed",
+    },
+    {
+      prompt: "Create a two-page web UI using HTML and CSS only.",
+      language: "HTML",
+      code: '<input type="radio" name="page" id="home" checked><input type="radio" name="page" id="about"><nav><label for="home">Home</label><label for="about">About</label></nav><main><section class="home">Home page</section><section class="about">About page</section></main><style>.about{display:none}#about:checked~main .home{display:none}#about:checked~main .about{display:block}</style>',
+      visible: "About page",
+    },
+    {
+      prompt: "Complete document",
+      language: "HTML",
+      code: "<html><head><title>Page</title></head><body><main>Complete page</main></body></html>",
+      visible: "Complete page",
+    },
+    {
+      prompt: "HTML fragment",
+      language: "HTML",
+      code: "<article><h1>Fragment</h1></article>",
+      visible: "Fragment",
+    },
+    {
+      prompt: "Embedded CSS",
+      language: "HTML",
+      code: "<main>Embedded CSS</main><style>main{color:navy}</style>",
+      visible: "Embedded CSS",
+    },
+    {
+      prompt: "Separate CSS",
+      language: "HTML",
+      code: "<main>Separate CSS</main>\n\nCSS:\nmain { color: coral; }",
+      visible: "Separate CSS",
+    },
+    {
+      prompt: "Markdown fenced HTML",
+      language: "HTML",
+      code: "Here is the page:\n```html\n<main>Fenced page</main>\n```",
+      visible: "Fenced page",
+    },
+    {
+      prompt: "HTML mixed with explanation",
+      language: "HTML",
+      code: "The complete page follows:\n<main>Explained page</main>\nThis is the end of the example.",
+      visible: "Explained page",
+    },
+    {
+      prompt: "HTML with JavaScript",
+      language: "HTML",
+      code: "<main>Static page</main><script>window.pwned=true</script>",
+      visible: "Static page",
+    },
+    {
+      prompt: "Python only",
+      language: "Python",
+      code: "print('not HTML')",
+      visible: null,
+    },
+  ];
+  for (const generatedCase of generatedProjectCases) {
+    globalThis.fetch = async (url, options) => {
+      assert.equal(url, "/api/code");
+      assert.deepEqual(JSON.parse(options.body), {
+        instructions: generatedCase.prompt,
+        language: generatedCase.language,
+      });
+      return {
+        ok: true,
+        json: async () => ({
+          code: generatedCase.code,
+          language: generatedCase.language,
+        }),
+      };
+    };
+    const response = await api.generateCode({
+      instructions: generatedCase.prompt,
+      language: generatedCase.language,
+    });
+    const project = createProjectRecord({
+      name: generatedCase.prompt,
+      language: response.language,
+      code: response.code,
+    });
+    assert.equal(project.code, generatedCase.code);
+    if (generatedCase.visible === null) {
+      assert.equal(extractHtmlCssSource(project.code), "");
+      assert.equal(canPreviewCode(project.code, project.language), false);
+      continue;
+    }
+
+    let parsedSource = "";
+    globalThis.DOMParser = class GeneratedProjectParser {
+      parseFromString(html) {
+        parsedSource = html;
+        const hasBodyContent = /<(?:main|article|section|div|nav|header)\b/i.test(html);
+        return {
+          body: {
+            childNodes: hasBodyContent
+              ? [{ nodeType: 1, localName: "main" }]
+              : [],
+          },
+          documentElement: {
+            outerHTML: `<html><head></head><body>${html}</body></html>`,
+          },
+          querySelectorAll: () => [],
+        };
+      }
+    };
+    const generatedPreview = renderToStaticMarkup(
+      React.createElement(CodePreview, {
+        code: project.code,
+        language: project.language,
+        onClose() {},
+      }),
+    );
+    assert.match(generatedPreview, /<iframe[^>]*sandbox=""[^>]*>/);
+    assert.ok(parsedSource.includes(generatedCase.visible));
+    assert.match(parsedSource, /<main|<article|<section|<div|<nav|<header/i);
+  }
+  if (originalDOMParser) {
+    Object.defineProperty(globalThis, "DOMParser", originalDOMParser);
+  } else {
+    delete globalThis.DOMParser;
+  }
+
   const coderHtml = renderToStaticMarkup(React.createElement(CoderPage));
   assert.match(coderHtml, /<h1>Coder<\/h1>/);
   assert.match(coderHtml, /Generate a new project/);
   assert.match(coderHtml, /Programming language/);
   assert.match(coderHtml, /Generate project/);
   assert.match(coderHtml, /New project/);
+  assert.match(coderHtml, /aria-expanded="true"[^>]*aria-controls="coder-generate-panel"/);
+  assert.match(coderHtml, /aria-expanded="true"[^>]*aria-controls="coder-project-panel"/);
   assert.doesNotMatch(coderHtml, /<iframe|Copy code/);
 
   const sidebarHtml = renderToStaticMarkup(
@@ -88,6 +220,122 @@ try {
   assert.equal(canPreviewCode("x".repeat(MAX_PREVIEW_CODE_LENGTH + 1), "HTML"), false);
   assert.equal(normalizeCodeLanguage("js"), "JavaScript");
   assert.equal(normalizeCodeLanguage("cpp"), "C++");
+  const previewCases = [
+    ["simple HTML with CSS", "<main><h1>Simple</h1><style>h1 { color: red; }</style></main>", /<h1>Simple<\/h1>/],
+    ["complete document", "<!doctype html><html><head><style>body { color: red; }</style></head><body><main>Document</main></body></html>", /<main>Document<\/main>/],
+    ["HTML with JavaScript", "<main>Static output</main><script>window.pwned = true;</script>", /<main>Static output<\/main>/],
+    ["HTML with CSS and JavaScript", "<html><head><style>main { color: blue; }</style></head><body><main>Mixed</main><script>alert(1)</script></body></html>", /<main>Mixed<\/main>/],
+    ["HTML and Python", "<section>Python example is not part of this preview</section>\n```python\nprint('not HTML')\n```\n", /<section>Python example is not part of this preview<\/section>/],
+    ["Markdown HTML and CSS fences", "Example:\n```html\n<main>Fenced page</main>\n```\n```css\nmain { color: green; }\n```\n```javascript\nalert(1)\n```", /<main>Fenced page<\/main>/],
+    ["HTML fragment", "<article><h2>Fragment</h2><p>No document wrapper</p></article>", /<p>No document wrapper<\/p>/],
+    ["responsive landing page", "<!doctype html><html><head><style>@media (max-width: 700px) { .hero { display: block; } }</style></head><body><header>Brand</header><main class=\"hero\"><h1>Landing</h1></main></body></html>", /<main class="hero">/],
+  ];
+  for (const [label, source, expectedMarkup] of previewCases) {
+    const extracted = extractHtmlCssSource(source);
+    assert.match(extracted, expectedMarkup, `${label} should retain its HTML`);
+    assert.equal(canPreviewCode(source, "HTML"), true, `${label} should open the preview`);
+  }
+  const fencedHtmlCss = extractHtmlCssSource(previewCases[5][1]);
+  assert.match(fencedHtmlCss, /<style>main \{ color: green; \}<\/style>/);
+  assert.doesNotMatch(fencedHtmlCss, /alert\(1\)|print\(/);
+  const labeledHtmlCss = extractHtmlCssSource(
+    "<main>Plain sections</main>\n\nCSS:\nmain { color: coral; }\n\nPython:\nprint('not preview content')",
+  );
+  assert.match(labeledHtmlCss, /<style>main \{ color: coral; \}<\/style>/);
+  assert.doesNotMatch(labeledHtmlCss, /print\(/);
+  assert.match(extractHtmlCssSource("<body><main>Body fragment</main></body>"), /<main>Body fragment<\/main>/);
+  assert.equal(extractHtmlCssSource("```python\nprint('hello')\n```\n{\"title\":\"JSON\"}"), "");
+  assert.equal(extractHtmlCssSource("```\nconst example = '<div>not HTML</div>';\n```"), "");
+  assert.equal(extractHtmlCssSource("There is no markup in this response."), "");
+  const twoPageSource =
+    '<!doctype html><html><head><style>#page2:checked~main .home{display:none}' +
+    '#page2:checked~main .about{display:block}.about{display:none}</style></head>' +
+    '<body><input type="radio" name="navigation" id="page1" checked>' +
+    '<input type="radio" name="navigation" id="page2">' +
+    '<nav><label for="page1">Home</label><label for="page2">About</label></nav>' +
+    '<main><section class="home">Home page</section>' +
+    '<section class="about">About page</section></main></body></html>';
+  class PageRadioParser {
+    parseFromString(source) {
+      const radios = [...source.matchAll(/<input\b[^>]*type=["']radio["'][^>]*>/gi)].map(
+        ([tag]) => {
+          const attributes = Object.fromEntries(
+            [...tag.matchAll(/([^\s=]+)=["']([^"']*)["']/g)].map((match) => [
+              match[1],
+              match[2],
+            ]),
+          );
+          if (/\schecked(?:\s|>)/i.test(tag)) attributes.checked = "";
+          return {
+            localName: "input",
+            nodeType: 1,
+            get id() { return attributes.id || ""; },
+            get name() { return attributes.name || ""; },
+            get checked() { return Object.prototype.hasOwnProperty.call(attributes, "checked"); },
+            get attributes() {
+              return Object.entries(attributes).map(([name, value]) => ({ name, value }));
+            },
+            removeAttribute(name) { delete attributes[name]; },
+            setAttribute(name, value) { attributes[name] = value; },
+            toString() {
+              return `<input ${Object.entries(attributes)
+                .map(([name, value]) => `${name}="${value}"`).join(" ")}>`;
+            },
+          };
+        },
+      );
+      const labels = [...source.matchAll(/<label\b[^>]*for=["']([^"']+)["'][^>]*>([\s\S]*?)<\/label>/gi)]
+        .map(([, id, textContent]) => ({
+          getAttribute: (name) => name === "for" ? id : null,
+          textContent: textContent.replace(/<[^>]*>/g, ""),
+        }));
+      const elements = [...radios];
+      return {
+        body: { childNodes: [{ nodeType: 1, localName: "main" }] },
+        documentElement: {
+          get outerHTML() {
+            let radioIndex = 0;
+            const output = source.replace(
+              /<input\b[^>]*type=["']radio["'][^>]*>/gi,
+              () => radios[radioIndex++].toString(),
+            );
+            return `<html><head></head><body>${output}</body></html>`;
+          },
+        },
+        querySelectorAll(selector) {
+          if (selector === "*") return elements;
+          if (selector === 'input[type="radio"][name]') return radios.filter((radio) => radio.name);
+          if (selector === "label") return labels;
+          return [];
+        },
+      };
+    }
+  }
+  globalThis.DOMParser = PageRadioParser;
+  const twoPagePreviewHtml = renderToStaticMarkup(
+    React.createElement(CodePreview, {
+      code: twoPageSource,
+      language: "HTML",
+      onClose() {},
+    }),
+  );
+  assert.match(twoPagePreviewHtml, /aria-label="Preview pages"/);
+  assert.match(twoPagePreviewHtml, /aria-pressed="true">Home<\/button>/);
+  assert.match(twoPagePreviewHtml, /aria-pressed="false">About<\/button>/);
+  const aboutPageDocument = createPreviewDocument(
+    twoPageSource,
+    "HTML",
+    PageRadioParser,
+    "page2",
+  ).document;
+  assert.match(aboutPageDocument, /id="page2" checked=""/);
+  assert.doesNotMatch(aboutPageDocument, /id="page1" checked=""/);
+  assert.match(aboutPageDocument, /script-src &#39;none&#39;|script-src 'none'/);
+  if (originalDOMParser) {
+    Object.defineProperty(globalThis, "DOMParser", originalDOMParser);
+  } else {
+    delete globalThis.DOMParser;
+  }
   const previewDocument = buildPreviewDocument("body { color: red }", "CSS");
   assert.match(previewDocument, /<style>html,body\{overflow:auto!important\}<\/style>/);
   const cssOnlyPreview = buildPreviewDocument(

@@ -1,5 +1,8 @@
-import { useMemo } from "react";
-import { MAX_PREVIEW_CODE_LENGTH } from "../coderHelpers.js";
+import { useMemo, useState } from "react";
+import {
+  extractHtmlCssSource,
+  MAX_PREVIEW_CODE_LENGTH,
+} from "../coderHelpers.js";
 
 const CONTENT_SECURITY_POLICY = [
   "default-src 'none'",
@@ -56,6 +59,8 @@ const NON_RENDERING_ELEMENTS = new Set([
   "title",
 ]);
 const PREVIEW_SCROLL_STYLES = "<style>html,body{overflow:auto!important}</style>";
+const PREVIEW_PAGE_RADIO_NAME =
+  /^(?:page|pages|view|screen|navigation|nav|tab|route)(?:[-_].*)?$/i;
 
 function stripCssResources(css) {
   return css
@@ -124,6 +129,29 @@ function sanitizePreviewDocument(html, Parser = globalThis.DOMParser) {
   };
 }
 
+function findPageRadioOptions(html, Parser = globalThis.DOMParser) {
+  if (typeof Parser !== "function") return [];
+  const parsed = new Parser().parseFromString(html, "text/html");
+  const radios = [...parsed.querySelectorAll('input[type="radio"][name]')];
+  const options = new Map();
+  for (const radio of radios) {
+    if (!radio.id || !PREVIEW_PAGE_RADIO_NAME.test(radio.name) || options.has(radio.id)) {
+      continue;
+    }
+    const labels = [...parsed.querySelectorAll("label")]
+      .filter((candidate) => candidate.getAttribute("for") === radio.id)
+      .map((label) => label.textContent?.trim())
+      .filter(Boolean)
+      .sort((left, right) => left.length - right.length);
+    const label = labels.find((text) => text.length <= 48) ||
+      radio.id.replace(/^(?:nav|page|view|screen|route)[-_]?/i, "")
+        .replace(/[-_]+/g, " ")
+        .replace(/\b\w/g, (letter) => letter.toUpperCase());
+    options.set(radio.id, { id: radio.id, label, checked: radio.checked });
+  }
+  return [...options.values()];
+}
+
 export function sanitizePreviewHtml(html, Parser = globalThis.DOMParser) {
   return sanitizePreviewDocument(html, Parser).html;
 }
@@ -136,7 +164,12 @@ export function canPreviewCode(code, language) {
   );
 }
 
-export function createPreviewDocument(code, language, Parser = globalThis.DOMParser) {
+export function createPreviewDocument(
+  code,
+  language,
+  Parser = globalThis.DOMParser,
+  activePageRadioId = null,
+) {
   if (!canPreviewCode(code, language)) {
     throw new Error("This code cannot be previewed.");
   }
@@ -158,7 +191,22 @@ ${PREVIEW_SCROLL_STYLES}
     };
   }
 
-  const preview = sanitizePreviewDocument(code, Parser);
+  const previewSource = extractHtmlCssSource(code);
+  const preview = sanitizePreviewDocument(previewSource, Parser);
+  if (activePageRadioId) {
+    const parsed = new Parser().parseFromString(preview.html, "text/html");
+    const selectedRadio = [...parsed.querySelectorAll('input[type="radio"][name]')].find(
+      (radio) => radio.id === activePageRadioId &&
+        PREVIEW_PAGE_RADIO_NAME.test(radio.name),
+    );
+    if (selectedRadio) {
+      for (const radio of parsed.querySelectorAll('input[type="radio"][name]')) {
+        if (radio.name === selectedRadio.name) radio.removeAttribute("checked");
+      }
+      selectedRadio.setAttribute("checked", "");
+      preview.html = `<!doctype html>${parsed.documentElement.outerHTML}`;
+    }
+  }
   const viewportMeta = /<meta\b[^>]*\bname=["']viewport["']/i.test(preview.html)
     ? ""
     : '<meta name="viewport" content="width=device-width, initial-scale=1">';
@@ -175,11 +223,24 @@ export function buildPreviewDocument(code, language) {
 }
 
 export default function CodePreview({ code, language, onClose }) {
+  const [selectedPageRadioId, setSelectedPageRadioId] = useState(null);
+  const previewSource = canPreviewCode(code, language)
+    ? extractHtmlCssSource(code)
+    : "";
+  const pageOptions = useMemo(
+    () => findPageRadioOptions(previewSource),
+    [previewSource],
+  );
+  const activePageRadioId = pageOptions.some(
+    (option) => option.id === selectedPageRadioId,
+  )
+    ? selectedPageRadioId
+    : pageOptions.find((option) => option.checked)?.id || null;
   const preview = useMemo(
     () => !canPreviewCode(code, language) || typeof DOMParser === "undefined"
       ? null
-      : createPreviewDocument(code, language),
-    [code, language],
+      : createPreviewDocument(code, language, globalThis.DOMParser, activePageRadioId),
+    [code, language, activePageRadioId],
   );
   if (!canPreviewCode(code, language)) return null;
 
@@ -191,6 +252,21 @@ export default function CodePreview({ code, language, onClose }) {
           Close preview
         </button>
       </div>
+      {pageOptions.length > 1 && (
+        <nav className="code-preview-pages" aria-label="Preview pages">
+          {pageOptions.map((option) => (
+            <button
+              className="btn small-btn"
+              type="button"
+              key={option.id}
+              aria-pressed={option.id === activePageRadioId}
+              onClick={() => setSelectedPageRadioId(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </nav>
+      )}
       {preview?.hasRenderableContent ? (
         <iframe
           title="Generated HTML and CSS preview"
