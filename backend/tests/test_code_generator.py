@@ -4,7 +4,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -13,6 +13,8 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 from app import routes
+from app.agent_controller import AgentController
+from app.config import settings
 from app.code_generator import (
     MAX_CODE_INSTRUCTIONS_LENGTH,
     MAX_GENERATED_CODE_LENGTH,
@@ -40,6 +42,34 @@ class FakeModel:
 
 
 class CodeGenerationTests(unittest.IsolatedAsyncioTestCase):
+    def test_coder_model_has_a_separate_output_limit_from_agent_mode(self):
+        agent_model = object()
+        coder_model = object()
+        factory = Mock(side_effect=[agent_model, coder_model])
+        controller = AgentController(model_factory=factory)
+
+        with patch.object(settings, "GEMINI_API_KEY", "test-key"):
+            self.assertIs(controller.get_generation_model(), agent_model)
+            self.assertIs(
+                controller.get_code_generation_model(),
+                coder_model,
+            )
+            self.assertIs(controller.get_generation_model(), agent_model)
+            self.assertIs(
+                controller.get_code_generation_model(),
+                coder_model,
+            )
+
+        self.assertEqual(factory.call_count, 2)
+        self.assertEqual(
+            factory.call_args_list[0].kwargs["max_tokens"],
+            settings.LLM_MAX_TOKENS,
+        )
+        self.assertEqual(
+            factory.call_args_list[1].kwargs["max_tokens"],
+            settings.CODE_GENERATION_MAX_TOKENS,
+        )
+
     async def test_generates_source_only_for_common_and_custom_languages(self):
         for language, normalized, source in (
             ("html", "HTML", "<main>ok</main>"),
@@ -134,7 +164,11 @@ class CodeGenerationTests(unittest.IsolatedAsyncioTestCase):
     async def test_rejects_multiple_fences_and_invalid_html_without_code(self):
         for response, message in (
             ("```python\nprint(1)\n```\n```python\nprint(2)\n```", "multiple code blocks"),
-            ("```html\njust prose\n```", "no HTML elements"),
+            ("```html\njust prose\n```", "no previewable HTML content"),
+            (
+                "<!doctype html><html><head><style>body{color:red}</style></head></html>",
+                "no previewable HTML content",
+            ),
         ):
             with self.subTest(message=message):
                 with self.assertRaisesRegex(CodeGenerationResponseError, message):
@@ -143,6 +177,40 @@ class CodeGenerationTests(unittest.IsolatedAsyncioTestCase):
                         "HTML" if "html" in response else "Python",
                         lambda: FakeModel(SimpleNamespace(content=response)),
                     )
+
+    async def test_rejects_model_output_truncated_at_token_limit(self):
+        response = SimpleNamespace(
+            content="<html><head><style>body{color:red}</style></head>",
+            response_metadata={"finish_reason": "MAX_TOKENS"},
+        )
+        with self.assertRaisesRegex(CodeGenerationResponseError, "truncated by the model"):
+            await generate_code(
+                "Create a YouTube-like page with HTML and CSS only.",
+                "HTML",
+                lambda: FakeModel(response),
+            )
+
+    async def test_html_prompt_requests_css_only_single_document_page_navigation(self):
+        two_page_source = (
+            '<input type="radio" name="navigation" id="home" checked>'
+            '<input type="radio" name="navigation" id="about">'
+            '<nav><label for="home">Home</label><label for="about">About</label></nav>'
+            '<main><section class="home">Home page</section>'
+            '<section class="about">About page</section></main>'
+            '<style>.about{display:none}#about:checked~main .home{display:none}'
+            '#about:checked~main .about{display:block}</style>'
+        )
+        model = FakeModel(SimpleNamespace(content=two_page_source))
+        code, language = await generate_code(
+            "Create a two-page web UI using HTML and CSS only.",
+            "HTML",
+            lambda: model,
+        )
+        prompt = model.messages[1].content
+        self.assertEqual(language, "HTML")
+        self.assertEqual(code, two_page_source)
+        self.assertIn("do not add JavaScript", prompt)
+        self.assertIn("one radio group named navigation", prompt)
 
     async def test_revision_prompt_contains_existing_source_and_request(self):
         model = FakeModel(SimpleNamespace(content="print('updated')"))
@@ -190,11 +258,79 @@ class CodeGenerationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CodeGenerationRouteTests(unittest.TestCase):
+    def test_original_html_requests_return_single_complete_source_files(self):
+        examples = (
+            (
+                "Create a YouTube-like page with HTML and CSS only. Do not add any other code or scripts.",
+                "<!doctype html><html><head><style>body{margin:0}</style></head>"
+                "<body><header>YouTube</header><main>Video feed</main></body></html>",
+            ),
+            (
+                "Create a two-page web UI using HTML and CSS only.",
+                '<input type="radio" name="navigation" id="home" checked>'
+                '<input type="radio" name="navigation" id="about">'
+                '<nav><label for="home">Home</label><label for="about">About</label></nav>'
+                '<main><section class="home">Home page</section>'
+                '<section class="about">About page</section></main>'
+                '<style>.about{display:none}#about:checked~main .home{display:none}'
+                '#about:checked~main .about{display:block}</style>',
+            ),
+        )
+        app = FastAPI()
+        app.include_router(routes.router)
+        client = TestClient(app)
+        for instructions, source in examples:
+            with self.subTest(instructions=instructions):
+                model = FakeModel(SimpleNamespace(content=source))
+
+                class FakeController:
+                    def get_code_generation_model(self):
+                        return model
+
+                with patch("app.routes.get_agent_controller", return_value=FakeController()):
+                    response = client.post(
+                        "/api/code",
+                        json={"instructions": instructions, "language": "HTML"},
+                    )
+
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.json(), {"code": source, "language": "HTML"})
+                self.assertIn("do not add JavaScript", model.messages[1].content)
+                self.assertIn("one radio group named navigation", model.messages[1].content)
+                self.assertIn("<style>", response.json()["code"])
+                self.assertNotRegex(response.json()["code"], r"<script\b|\son[a-z]+\s*=")
+
+    def test_truncated_html_response_returns_error_instead_of_empty_preview_source(self):
+        model = FakeModel(
+            SimpleNamespace(
+                content="<html><head><style>body{color:red}</style></head>",
+                response_metadata={"finish_reason": "MAX_TOKENS"},
+            )
+        )
+
+        class FakeController:
+            def get_code_generation_model(self):
+                return model
+
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch("app.routes.get_agent_controller", return_value=FakeController()):
+            response = TestClient(app).post(
+                "/api/code",
+                json={
+                    "instructions": "Create a two-page web UI using HTML and CSS only.",
+                    "language": "HTML",
+                },
+            )
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("truncated by the model", response.json()["detail"])
+
     def test_code_endpoint_returns_generated_code_and_language(self):
         model = FakeModel(SimpleNamespace(content="<h1>Hello</h1>"))
 
         class FakeController:
-            def get_generation_model(self):
+            def get_code_generation_model(self):
                 return model
 
         app = FastAPI()
@@ -218,7 +354,7 @@ class CodeGenerationRouteTests(unittest.TestCase):
         model = FakeModel(error=RuntimeError("private model details"))
 
         class FakeController:
-            def get_generation_model(self):
+            def get_code_generation_model(self):
                 return model
 
         app = FastAPI()
@@ -237,7 +373,7 @@ class CodeGenerationRouteTests(unittest.TestCase):
         model = FakeModel(SimpleNamespace(content="def ("))
 
         class FakeController:
-            def get_generation_model(self):
+            def get_code_generation_model(self):
                 return model
 
         app = FastAPI()

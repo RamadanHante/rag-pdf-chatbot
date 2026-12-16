@@ -164,6 +164,7 @@ class AgentController:
         self.max_steps = max_steps
         self._model_factory = model_factory
         self._model: Optional[Any] = None
+        self._code_generation_model: Optional[Any] = None
         self._bound_model: Optional[Any] = None
         self._bound_registry_version = -1
         self._initialization_lock = threading.RLock()
@@ -198,6 +199,40 @@ class AgentController:
                         "Gemini Agent Mode could not be initialized. Check the server's Gemini configuration."
                     ) from exc
             return self._model
+
+    def get_code_generation_model(self) -> Any:
+        """Return the Coder model with its independent source-output limit."""
+        if not settings.GEMINI_API_KEY:
+            raise AgentConfigurationError(
+                "Code generation requires GEMINI_API_KEY to be configured on the server."
+            )
+
+        with self._initialization_lock:
+            if self._code_generation_model is None:
+                try:
+                    model_factory = self._model_factory
+                    if model_factory is None:
+                        from langchain_google_genai import ChatGoogleGenerativeAI
+
+                        model_factory = ChatGoogleGenerativeAI
+                    self._code_generation_model = model_factory(
+                        model=settings.GEMINI_MODEL,
+                        api_key=settings.GEMINI_API_KEY,
+                        vertexai=False,
+                        request_timeout=settings.LLM_TIMEOUT_SECONDS,
+                        max_tokens=settings.CODE_GENERATION_MAX_TOKENS,
+                        temperature=0.2,
+                        retries=2,
+                    )
+                except Exception as exc:
+                    log.warning(
+                        "Could not initialize the Coder generation model (%s)",
+                        type(exc).__name__,
+                    )
+                    raise AgentConfigurationError(
+                        "The Coder generation model could not be initialized. Check the server's Gemini configuration."
+                    ) from exc
+            return self._code_generation_model
 
     def _get_bound_model(self) -> Any:
         model = self.get_generation_model()

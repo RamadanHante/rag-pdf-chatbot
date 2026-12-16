@@ -40,6 +40,7 @@ class Settings:
     ANTHROPIC_API_KEY: str = os.environ.get("ANTHROPIC_API_KEY", "")
     CLAUDE_MODEL: str = os.environ.get("CLAUDE_MODEL", "claude-sonnet-5-5")
     LLM_MAX_TOKENS: int = _int("LLM_MAX_TOKENS", 1024)
+    CODE_GENERATION_MAX_TOKENS: int = _int("CODE_GENERATION_MAX_TOKENS", 16384)
     LLM_TIMEOUT_SECONDS: int = _int("LLM_TIMEOUT_SECONDS", 60)
 
     # --- Embeddings (independent of the LLM) ---
