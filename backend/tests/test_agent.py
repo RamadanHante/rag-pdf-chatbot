@@ -27,6 +27,8 @@ from app.agent_controller import (
     ToolRegistry,
     agent_registry,
 )
+from app.calculator import create_calculator_tool
+from app.code_generator import create_code_generator_tool
 from app.config import settings
 from app import llm, routes
 from app.rag_search import selected_document_scope
@@ -48,6 +50,7 @@ def _tool_call(name: str, arguments: dict[str, Any], call_id: str) -> AIMessage:
 
 class RecordingFakeChatModel(GenericFakeChatModel):
     seen_messages: list[list[BaseMessage]] = Field(default_factory=list)
+    bound_tools: list[Any] = Field(default_factory=list)
 
     def bind_tools(
         self,
@@ -56,6 +59,7 @@ class RecordingFakeChatModel(GenericFakeChatModel):
         tool_choice: str | None = None,
         **kwargs: Any,
     ) -> "RecordingFakeChatModel":
+        self.bound_tools = list(tools)
         return self
 
     def _generate(
@@ -171,6 +175,122 @@ class AgentControllerTests(unittest.TestCase):
             if isinstance(message, ToolMessage)
         ]
         self.assertEqual([message.content for message in tool_messages], ["record-42"])
+
+    def test_calculator_is_bound_and_result_is_returned_as_a_tool_message(self):
+        registry = ToolRegistry()
+        registry.register(create_calculator_tool())
+        controller, model = self._controller(
+            [
+                _tool_call("calculator", {"expression": "2 * (3 + 4)"}, "calc-call"),
+                AIMessage(content="The result is 14."),
+            ],
+            registry,
+        )
+
+        answer = asyncio.run(controller.run("What is 2 times the sum of 3 and 4?"))
+
+        self.assertEqual(answer, "The result is 14.")
+        calculator_schema = next(
+            registered for registered in model.bound_tools
+            if registered.name == "calculator"
+        )
+        self.assertEqual(
+            set(calculator_schema.args_schema.model_fields), {"expression"}
+        )
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertEqual(tool_message.content, "Result: 14")
+        self.assertEqual(tool_message.tool_call_id, "calc-call")
+
+    def test_calculator_failure_is_safe_and_agent_can_continue(self):
+        registry = ToolRegistry()
+        registry.register(create_calculator_tool())
+        controller, model = self._controller(
+            [
+                _tool_call("calculator", {"expression": "1 / 0"}, "calc-error"),
+                AIMessage(content="I could not calculate that expression."),
+            ],
+            registry,
+        )
+
+        answer = asyncio.run(controller.run("Calculate one divided by zero"))
+
+        self.assertEqual(answer, "I could not calculate that expression.")
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertEqual(tool_message.content, "Calculation error: Division by zero is not allowed.")
+        self.assertEqual(tool_message.status, "success")
+        self.assertNotIn("Traceback", tool_message.content)
+
+    def test_agent_invokes_code_generator_as_registered_tool(self):
+        class FakeCodeModel:
+            async def ainvoke(self, _messages):
+                return SimpleNamespace(content="print('hello')")
+
+        registry = ToolRegistry()
+        registry.register(create_code_generator_tool(FakeCodeModel))
+        controller, model = self._controller(
+            [
+                _tool_call(
+                    "code_generator",
+                    {"instructions": "Print hello", "language": "Python"},
+                    "code-call",
+                ),
+                AIMessage(content="```python\nprint('hello')\n```"),
+            ],
+            registry,
+        )
+
+        answer = asyncio.run(controller.run("Write Python code that prints hello"))
+
+        self.assertEqual(answer, "```python\nprint('hello')\n```")
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertEqual(tool_message.content, "print('hello')")
+        self.assertEqual(tool_message.tool_call_id, "code-call")
+        self.assertIn("Use code_generator", SYSTEM_PROMPT)
+        self.assertIn("call rag_search first", SYSTEM_PROMPT)
+        self.assertIn("supplied source as current_code", SYSTEM_PROMPT)
+        self.assertIn("retrieved results as reference_context", SYSTEM_PROMPT)
+
+    def test_code_generator_failure_is_hidden_from_agent(self):
+        class FailingCodeModel:
+            async def ainvoke(self, _messages):
+                raise RuntimeError("private API credential details")
+
+        registry = ToolRegistry()
+        registry.register(create_code_generator_tool(FailingCodeModel))
+        controller, model = self._controller(
+            [
+                _tool_call(
+                    "code_generator",
+                    {"instructions": "Print hello", "language": "Python"},
+                    "failed-code-call",
+                ),
+                AIMessage(content="Code generation failed; try again later."),
+            ],
+            registry,
+        )
+
+        answer = asyncio.run(controller.run("Generate a Python program"))
+
+        self.assertEqual(answer, "Code generation failed; try again later.")
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertIn("Tool execution failed", tool_message.content)
+        self.assertNotIn("private API credential details", tool_message.content)
 
     def test_agent_executes_multiple_tool_calls_in_one_turn(self):
         @tool
@@ -718,6 +838,30 @@ class RagSearchToolTests(unittest.TestCase):
         self.assertEqual(self.tool.name, "rag_search")
         self.assertIn("selected uploaded", self.tool.description)
         self.assertEqual(set(self.tool.args_schema.model_fields), {"query"})
+
+    def test_calculator_is_registered_idempotently_alongside_rag_search(self):
+        calculator = agent_registry.get("calculator")
+        self.assertIsNotNone(calculator)
+        self.assertEqual(calculator.name, "calculator")
+        self.assertEqual(set(calculator.args_schema.model_fields), {"expression"})
+
+        routes.init_store()
+
+        self.assertIs(agent_registry.get("calculator"), calculator)
+        self.assertIsNotNone(agent_registry.get("rag_search"))
+
+    def test_code_generator_is_registered_idempotently_with_agent_tools(self):
+        code_tool = agent_registry.get("code_generator")
+        self.assertIsNotNone(code_tool)
+        self.assertEqual(code_tool.name, "code_generator")
+        self.assertEqual(
+            set(code_tool.args_schema.model_fields),
+            {"instructions", "language", "current_code", "reference_context"},
+        )
+
+        routes.init_store()
+
+        self.assertIs(agent_registry.get("code_generator"), code_tool)
 
     def test_tool_calls_shared_retrieval_and_returns_bounded_citations(self):
         long_text = "Relevant PDF content. " + ("x" * 1400)

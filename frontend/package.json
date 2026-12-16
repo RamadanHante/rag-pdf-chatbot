@@ -9,11 +9,13 @@
     "preview": "vite preview",
     "test:markdown": "node tests/markdown-rendering.test.js",
     "test:chat-mode": "node tests/chat-mode.test.js",
+    "test:coder": "node tests/coder.test.js",
+    "test:code-project-storage": "node tests/code-project-storage.test.js",
     "test:agent-persistence": "node tests/agent-persistence.test.js",
     "test:appearance": "node tests/appearance-settings.test.js",
     "test:quiz": "node tests/quiz.test.js",
     "test:quiz-storage": "node tests/quiz-storage.test.js",
-    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:agent-persistence && npm run test:appearance && npm run test:quiz && npm run test:quiz-storage"
+    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:coder && npm run test:code-project-storage && npm run test:agent-persistence && npm run test:appearance && npm run test:quiz && npm run test:quiz-storage"
   },
   "dependencies": {
     "react": "^18.3.1",
