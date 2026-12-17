@@ -999,10 +999,11 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
 }
 .coder-workspace.with-preview {
   grid-template-columns: minmax(0, .9fr) minmax(0, 1.25fr);
-  align-items: stretch;
+  align-items: start;
 }
 .coder-code-panel,
 .coder-preview-panel { min-width: 0; }
+.coder-preview-panel { position: sticky; top: 12px; }
 .coder-preview-panel .code-preview { height: 100%; padding-top: 0; border-top: 0; }
 .coder-code-panel { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .coder-editor {
@@ -1027,7 +1028,10 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   outline: 2px solid color-mix(in srgb, var(--primary) 62%, transparent);
   outline-offset: 1px;
 }
-.coder-workspace.with-preview .coder-code-panel { min-height: 0; }
+.coder-workspace.with-preview .coder-code-panel {
+  height: min(100vh, 900px);
+  min-height: 0;
+}
 .coder-workspace.with-preview .coder-editor {
   flex: 1;
   height: auto;
@@ -1136,6 +1140,10 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   border: 1px solid var(--border-strong);
   border-radius: 8px;
   background: #fff;
+}
+.coder-preview-panel .code-preview iframe {
+  height: min(84vh, 820px);
+  min-height: min(560px, 76vh);
 }
 .code-preview-empty {
   margin: 0;
@@ -1613,6 +1621,8 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   .coder-form-panel, .coder-project-sidebar { max-height: none; }
   .coder-project-list { max-height: 220px; overflow: auto; }
   .coder-workspace.with-preview { grid-template-columns: minmax(0, 1fr); }
+  .coder-preview-panel { position: static; }
+  .coder-workspace.with-preview .coder-code-panel { height: auto; }
   .coder-form, .coder-output { padding: 14px; }
   .coder-form-controls { align-items: stretch; }
   .coder-form-controls label { flex: 1 0 100%; }
@@ -1627,6 +1637,7 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   .coder-project-heading input { width: 100%; }
   .coder-workspace.with-preview .coder-editor { max-height: 520px; }
   .code-preview iframe { height: min(58vh, 520px); min-height: 320px; }
+  .coder-preview-panel .code-preview iframe { height: min(72vh, 600px); min-height: min(320px, 64vh); }
   .quiz-page-header { align-items: stretch; flex-direction: column; }
   .quiz-library-controls { align-items: stretch; }
   .quiz-library-select { flex: 1 1 100%; min-width: 0; }
