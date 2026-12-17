@@ -20,6 +20,7 @@ import {
 } from "./agentConversationStorage.js";
 import {
   advanceColorCycle,
+  createDefaultAppearanceSettings,
   createDefaultModeAppearance,
   DARK_COLOR_PALETTE,
   getColorTransition,
