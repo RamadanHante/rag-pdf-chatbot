@@ -29,18 +29,20 @@ export default function AccountMenu() {
     setError("");
     setMessage("");
     try {
+      let authenticated = false;
       if (mode === "signup") {
         const data = await signUp(email.trim(), password);
         if (!data?.session) {
           setMessage("Check your email for a confirmation link, then sign in.");
         } else {
-          setMessage("Your account is ready.");
+          authenticated = true;
         }
       } else {
         await signIn(email.trim(), password);
-        setMessage("You are signed in.");
+        authenticated = true;
       }
       setPassword("");
+      if (authenticated) close();
     } catch (authError) {
       setError(
         authError instanceof Error

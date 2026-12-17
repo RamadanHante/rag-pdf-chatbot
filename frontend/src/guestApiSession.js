@@ -3,6 +3,8 @@ import { isExplicitGuestMode } from "./auth/selectedMode.js";
 
 const API_BASE = `${(import.meta.env.VITE_API_URL || "").replace(/\/$/, "")}/api`;
 const recoveryListeners = new Set();
+const GUEST_SESSION_AUTH_ERROR =
+  /guest session.*\b(?:required|missing|invalid|unavailable|expired)\b|\b(?:missing|invalid|expired)\b.*guest session/i;
 let recoveryRequired = false;
 
 export function createGuestSessionGuard({
@@ -14,7 +16,7 @@ export function createGuestSessionGuard({
   let guestSessionReady = false;
   let guestSessionPromise = null;
 
-  return async function ensureGuestSession() {
+  const ensureGuestSession = async function () {
     if (supabaseConfigured && !isExplicitGuestMode()) {
       try {
         const client = await supabaseClientProvider();
@@ -59,7 +61,7 @@ export function createGuestSessionGuard({
           } catch {
             // Keep the default message.
           }
-          if (/guest session.*(?:required|unavailable|expired)/i.test(message)) {
+          if (GUEST_SESSION_AUTH_ERROR.test(message)) {
             setRecoveryRequired(true);
           }
           throw new Error(message);
@@ -74,6 +76,11 @@ export function createGuestSessionGuard({
       guestSessionPromise = null;
     }
   };
+
+  ensureGuestSession.invalidate = () => {
+    guestSessionReady = false;
+  };
+  return ensureGuestSession;
 }
 
 export const ensureGuestSession = createGuestSessionGuard();
@@ -89,7 +96,20 @@ export function subscribeGuestSessionRecovery(listener) {
   return () => recoveryListeners.delete(listener);
 }
 
-export function markGuestSessionUnavailable() {
+export function markGuestSessionUnavailable(
+  status,
+  message,
+  isGuestRequest,
+) {
+  if (
+    !isGuestRequest ||
+    status !== 401 ||
+    typeof message !== "string" ||
+    !GUEST_SESSION_AUTH_ERROR.test(message)
+  ) {
+    return;
+  }
+  ensureGuestSession.invalidate();
   setRecoveryRequired(true);
 }
 

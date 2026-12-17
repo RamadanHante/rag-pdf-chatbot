@@ -103,12 +103,11 @@ async function request(path, options = {}) {
       const data = await res.json();
       if (typeof data.detail === "string") {
         message = data.detail;
-        if (
-          res.status === 401 &&
-          /guest session.*(?:required|unavailable|expired)/i.test(message)
-        ) {
-          markGuestSessionUnavailable();
-        }
+        markGuestSessionUnavailable(
+          res.status,
+          message,
+          !isPublic && !accountSession,
+        );
       }
       else if (Array.isArray(data.detail)) {
         message = "Please check your input and try again.";
@@ -321,13 +320,11 @@ export async function uploadDocument(file, onProgress, expectedAccountId) {
           reject(new Error("The server returned an invalid upload response. Check the document list before retrying."));
         }
       } else {
-        if (
-          xhr.status === 401 &&
-          typeof data?.detail === "string" &&
-          /guest session.*(?:required|unavailable|expired)/i.test(data.detail)
-        ) {
-          markGuestSessionUnavailable();
-        }
+        markGuestSessionUnavailable(
+          xhr.status,
+          data?.detail,
+          !accountSession,
+        );
         reject(
           new Error(
             typeof data.detail === "string"

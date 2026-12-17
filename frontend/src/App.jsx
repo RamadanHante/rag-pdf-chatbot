@@ -1084,12 +1084,12 @@ export default function App() {
           )}
           {page === "coder" && (
             <CoderPage
-              key={user?.id || "guest"}
+              key={`coder:${user?.id || "guest"}`}
               activeDocument={activeDoc}
               accountId={user?.id || null}
             />
           )}
-          <div className="quiz-page-host" key={user?.id || "guest"} hidden={page !== "quiz"}>
+          <div className="quiz-page-host" key={`quiz:${user?.id || "guest"}`} hidden={page !== "quiz"}>
             <QuizPage
               documents={documents}
               activeDoc={activeDoc}

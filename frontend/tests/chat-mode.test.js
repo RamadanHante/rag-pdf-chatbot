@@ -13,8 +13,10 @@ Object.defineProperty(globalThis, "localStorage", {
 
 try {
   const api = await server.ssrLoadModule("/src/api.js");
-  const { createGuestSessionGuard } = await server.ssrLoadModule(
-    "/src/guestApiSession.js",
+  const guestSession = await server.ssrLoadModule("/src/guestApiSession.js");
+  const { createGuestSessionGuard } = guestSession;
+  const { setExplicitGuestMode } = await server.ssrLoadModule(
+    "/src/auth/selectedMode.js",
   );
   const { default: App } = await server.ssrLoadModule("/src/App.jsx");
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");
@@ -59,6 +61,40 @@ try {
   );
   assert.equal(protectedBootstrapCalls, 0);
 
+  let concurrentBootstrapCalls = 0;
+  let resolveBootstrap;
+  const concurrentGuard = createGuestSessionGuard({
+    supabaseConfigured: false,
+    fetchImpl: () => {
+      concurrentBootstrapCalls += 1;
+      return new Promise((resolve) => {
+        resolveBootstrap = resolve;
+      });
+    },
+  });
+  const concurrentInitializations = [
+    concurrentGuard(),
+    concurrentGuard(),
+    concurrentGuard(),
+  ];
+  assert.equal(concurrentBootstrapCalls, 1);
+  resolveBootstrap({ ok: true });
+  await Promise.all(concurrentInitializations);
+  concurrentGuard.invalidate();
+  const concurrentReinitializations = [
+    concurrentGuard(),
+    concurrentGuard(),
+    concurrentGuard(),
+  ];
+  assert.equal(concurrentBootstrapCalls, 2);
+  resolveBootstrap({ ok: true });
+  await Promise.all(concurrentReinitializations);
+
+  const recoveryEvents = [];
+  const unsubscribeRecovery = guestSession.subscribeGuestSessionRecovery(
+    (required) => recoveryEvents.push(required),
+  );
+  setExplicitGuestMode(true);
   const requests = [];
   globalThis.fetch = async (url, options) => {
     requests.push({ url, options });
@@ -126,10 +162,105 @@ try {
     api.sendMessage("normal", normalPayload),
     /Agent unavailable/,
   );
+
+  const initialRecoveryEventCount = recoveryEvents.length;
+  let unrelatedUnauthorized = true;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (url === "/api/agent" && unrelatedUnauthorized) {
+      unrelatedUnauthorized = false;
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ detail: "The document is not available." }),
+      };
+    }
+    return { ok: true, json: async () => ({ answer: "Answer from API" }) };
+  };
+  await assert.rejects(
+    api.sendAgent(generalPayload),
+    /document is not available/i,
+  );
+  assert.equal(recoveryEvents.length, initialRecoveryEventCount);
+  const afterUnrelatedUnauthorized = requests.length;
+  await api.sendAgent(generalPayload);
+  assert.deepEqual(
+    requests.slice(afterUnrelatedUnauthorized).map(({ url }) => url),
+    ["/api/agent"],
+  );
+
+  const beforeAccountUnauthorized = recoveryEvents.length;
+  guestSession.markGuestSessionUnavailable(
+    401,
+    "A valid guest session is required.",
+    false,
+  );
+  assert.equal(recoveryEvents.length, beforeAccountUnauthorized);
+  const afterAccountUnauthorized = requests.length;
+  await api.sendAgent(generalPayload);
+  assert.deepEqual(
+    requests.slice(afterAccountUnauthorized).map(({ url }) => url),
+    ["/api/agent"],
+  );
+
+  let guestAuthFailureDetail = "A valid guest session is required.";
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    if (url === "/api/agent" && guestAuthFailureDetail) {
+      const detail = guestAuthFailureDetail;
+      guestAuthFailureDetail = "";
+      return {
+        ok: false,
+        status: 401,
+        json: async () => ({ detail }),
+      };
+    }
+    return { ok: true, json: async () => ({ answer: "Answer from API" }) };
+  };
+  await assert.rejects(
+    api.sendAgent(generalPayload),
+    /valid guest session is required/i,
+  );
+  assert.equal(recoveryEvents.at(-1), true);
+
+  const afterGuestUnauthorized = requests.length;
+  await Promise.all([
+    api.sendAgent(generalPayload),
+    api.sendMessage("normal", normalPayload),
+  ]);
+  const reinitializationUrls = requests
+    .slice(afterGuestUnauthorized)
+    .map(({ url }) => url);
+  assert.equal(
+    reinitializationUrls.filter((url) => url === "/api/guest/session").length,
+    1,
+  );
+  assert.deepEqual(
+    reinitializationUrls.filter((url) => url !== "/api/guest/session").sort(),
+    ["/api/agent", "/api/chat"],
+  );
+  assert.equal(recoveryEvents.at(-1), true);
+
+  for (const detail of [
+    "The guest session identity is invalid.",
+    "The guest session is unavailable or expired.",
+  ]) {
+    guestAuthFailureDetail = detail;
+    await assert.rejects(api.sendAgent(generalPayload), /guest session/i);
+    const beforeReinitialization = requests.length;
+    await api.sendAgent(generalPayload);
+    assert.deepEqual(
+      requests.slice(beforeReinitialization).map(({ url }) => url),
+      ["/api/guest/session", "/api/agent"],
+    );
+  }
+
   assert.throws(
     () => api.sendMessage("unknown", {}),
     /Unknown chat mode/,
   );
+  unsubscribeRecovery();
+  setExplicitGuestMode(false);
 
   const commonProps = {
     documents: [],
