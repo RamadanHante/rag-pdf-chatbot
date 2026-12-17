@@ -3,6 +3,7 @@ const MAIN_ITEMS = [
   { id: "coder", label: "Coder", glyph: "</>" },
   { id: "quiz", label: "Quiz", glyph: "Q" },
   { id: "documents", label: "Library", glyph: "D" },
+  { id: "byoks", label: "BYOKS", glyph: "K" },
 ];
 const FOOTER_ITEMS = [
   { id: "settings", label: "Settings", glyph: "S" },

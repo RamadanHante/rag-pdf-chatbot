@@ -6,6 +6,7 @@ import QuizPage from "./pages/QuizPage.jsx";
 import DocumentsPage from "./pages/DocumentsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import AboutPage from "./pages/AboutPage.jsx";
+import ByoksPage from "./pages/ByoksPage.jsx";
 import * as api from "./api.js";
 import {
   readAgentConversations,
@@ -604,11 +605,19 @@ export default function App() {
             <span aria-hidden="true">☰</span>
           </button>
           <div className="topbar-title">
-            <span>{page === "coder" ? "Code generator" : "Document assistant"}</span>
+            <span>
+              {page === "coder"
+                ? "Code generator"
+                : page === "byoks"
+                  ? "Provider setup"
+                  : "Document assistant"}
+            </span>
             <strong>
               {page === "coder"
                 ? "Coder"
-                : activeDoc?.name || (chatMode === "agent" ? "General knowledge" : "Select a document")}
+                : page === "byoks"
+                  ? "BYOKS"
+                  : activeDoc?.name || (chatMode === "agent" ? "General knowledge" : "Select a document")}
             </strong>
           </div>
           {activeDoc && <span className={"topbar-status " + activeDoc.status}>{activeDoc.status}</span>}
@@ -655,6 +664,7 @@ export default function App() {
             />
           )}
           {page === "about" && <AboutPage />}
+          {page === "byoks" && <ByoksPage />}
         </main>
       </div>
       {menuOpen && <div className="scrim" onClick={() => setMenuOpen(false)} />}
