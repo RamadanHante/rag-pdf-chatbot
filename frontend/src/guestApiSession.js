@@ -1,7 +1,7 @@
 import { getSupabaseClient, isSupabaseConfigured } from "./auth/supabaseClient.js";
 import { isExplicitGuestMode } from "./auth/selectedMode.js";
+import { API_BASE_URL } from "./config.js";
 
-const API_BASE = `${(import.meta.env.VITE_API_URL || "").replace(/\/$/, "")}/api`;
 const recoveryListeners = new Set();
 const GUEST_SESSION_AUTH_ERROR =
   /guest session.*\b(?:required|missing|invalid|unavailable|expired)\b|\b(?:missing|invalid|expired)\b.*guest session/i;
@@ -11,7 +11,7 @@ export function createGuestSessionGuard({
   supabaseConfigured = isSupabaseConfigured,
   supabaseClientProvider = getSupabaseClient,
   fetchImpl = (...args) => globalThis.fetch(...args),
-  apiBase = API_BASE,
+  apiBase = API_BASE_URL,
 } = {}) {
   let guestSessionReady = false;
   let guestSessionPromise = null;
@@ -116,7 +116,7 @@ export function markGuestSessionUnavailable(
 export async function recoverGuestSession() {
   let response;
   try {
-    response = await globalThis.fetch(`${API_BASE}/guest/session/recover`, {
+    response = await globalThis.fetch(`${API_BASE_URL}/guest/session/recover`, {
       method: "POST",
       credentials: "include",
     });

@@ -18,8 +18,23 @@ try {
   const { setExplicitGuestMode } = await server.ssrLoadModule(
     "/src/auth/selectedMode.js",
   );
+  const { resolveApiBaseUrl } = await server.ssrLoadModule("/src/config.js");
   const { default: App } = await server.ssrLoadModule("/src/App.jsx");
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");
+  assert.equal(
+    resolveApiBaseUrl({
+      production: true,
+      configuredApiUrl: "https://api.example.com",
+    }),
+    "/api",
+  );
+  assert.equal(
+    resolveApiBaseUrl({
+      production: false,
+      configuredApiUrl: "https://api.example.com/",
+    }),
+    "https://api.example.com/api",
+  );
   let protectedBootstrapCalls = 0;
   const accountGuard = createGuestSessionGuard({
     supabaseConfigured: true,

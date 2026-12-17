@@ -8,8 +8,7 @@ import {
   isSupabaseConfigured,
 } from "./auth/supabaseClient.js";
 import { isExplicitGuestMode } from "./auth/selectedMode.js";
-
-const API_BASE = `${(import.meta.env.VITE_API_URL || "").replace(/\/$/, "")}/api`;
+import { API_BASE_URL } from "./config.js";
 
 function accountPath(path) {
   const [pathname, search = ""] = path.split("?", 2);
@@ -69,7 +68,7 @@ async function request(path, options = {}) {
     }
     if (accountSession) {
       targetPath = accountPath(path);
-      const apiOrigin = new URL(API_BASE, window.location.origin).origin;
+      const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
       if (apiOrigin !== window.location.origin) {
         throw new Error("Account requests require the configured same-origin API.");
       }
@@ -87,7 +86,7 @@ async function request(path, options = {}) {
         ? { Authorization: `Bearer ${accountSession.access_token}` }
         : {}),
     };
-    res = await fetch(`${API_BASE}${targetPath}`, {
+    res = await fetch(`${API_BASE_URL}${targetPath}`, {
       ...fetchOptions,
       headers,
       credentials: accountSession ? "omit" : "include",
@@ -266,7 +265,7 @@ export async function uploadDocument(file, onProgress, expectedAccountId) {
     throw new Error("The signed-in account changed. Retry the upload from the current account.");
   }
   if (accountSession) {
-    const apiOrigin = new URL(API_BASE, window.location.origin).origin;
+    const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
     if (apiOrigin !== window.location.origin) {
       throw new Error("Account requests require the configured same-origin API.");
     }
@@ -277,7 +276,7 @@ export async function uploadDocument(file, onProgress, expectedAccountId) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
 
-    xhr.open("POST", `${API_BASE}${accountSession ? "/account/documents" : "/documents"}`);
+    xhr.open("POST", `${API_BASE_URL}${accountSession ? "/account/documents" : "/documents"}`);
     xhr.withCredentials = !accountSession;
     xhr.timeout = 300000;
     if (accountSession) {
