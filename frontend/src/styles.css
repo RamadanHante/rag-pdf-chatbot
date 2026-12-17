@@ -952,6 +952,10 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   font-size: 12px;
 }
 .source-page { color: var(--muted); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; margin-bottom: 5px; }
+.web-source-link { color: var(--primary-hover); font-weight: 700; text-decoration: none; overflow-wrap: anywhere; }
+.web-source-link:hover { text-decoration: underline; }
+.web-source-host { color: var(--muted); font-size: 10px; margin-top: 3px; overflow-wrap: anywhere; }
+.web-source-snippet { margin: 7px 0 0; }
 
 .quiz-page-host {
   width: 100%;

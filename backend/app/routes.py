@@ -6,7 +6,7 @@ import re
 from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import rag, vectorstore
 from .agent_controller import (
@@ -35,6 +35,8 @@ from .llm import LLMError
 from .quiz_models import QuizRequest, QuizResponse
 from .quiz_service import QuizGenerationError, generate_quiz
 from .rag_search import create_rag_search_tool, selected_document_scope
+from .web_search import create_web_search_tool, is_valid_http_url
+from .wikipedia_search import create_wikipedia_search_tool
 from .storage import (
     ChatStore,
     DocumentNotFound,
@@ -59,6 +61,10 @@ def init_store() -> DocumentStore:
     chat_store = rag.init_chat_store(settings.chat_history_path)
     if agent_registry.get("rag_search") is None:
         agent_registry.register(create_rag_search_tool(_get_document_store))
+    if agent_registry.get("web_search") is None:
+        agent_registry.register(create_web_search_tool())
+    if agent_registry.get("wikipedia_search") is None:
+        agent_registry.register(create_wikipedia_search_tool())
     if agent_registry.get("calculator") is None:
         agent_registry.register(create_calculator_tool())
     if agent_registry.get("code_generator") is None:
@@ -308,9 +314,40 @@ class AgentRequest(BaseModel):
     document_id: Optional[str] = Field(default=None, min_length=1, max_length=100)
 
 
+class AgentSource(BaseModel):
+    type: Literal["pdf", "web", "wikipedia"]
+    citation_id: str = Field(pattern=r"^S[1-9]\d{0,2}$")
+    document_id: Optional[str] = None
+    document_name: Optional[str] = None
+    page: Optional[int] = None
+    title: Optional[str] = None
+    url: Optional[str] = Field(default=None, max_length=2048)
+    hostname: Optional[str] = None
+    snippet: Optional[str] = None
+    age: Optional[str] = None
+    fetched_content_timestamp: Optional[str] = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value: Optional[str]) -> Optional[str]:
+        if value is not None and not is_valid_http_url(value):
+            raise ValueError("Source URLs must use HTTP or HTTPS.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_source_fields(self):
+        if self.type in {"web", "wikipedia"} and not self.url:
+            raise ValueError("External sources must include a valid URL.")
+        if self.type == "pdf" and (
+            not self.document_id or not self.document_name or self.page is None
+        ):
+            raise ValueError("PDF sources must include document and page details.")
+        return self
+
+
 class AgentResponse(BaseModel):
     answer: str
-
+    sources: list[AgentSource] = Field(default_factory=list)
 
 class CodeGenerationResponse(BaseModel):
     code: str
@@ -341,7 +378,7 @@ async def agent(req: AgentRequest) -> AgentResponse:
         raise HTTPException(503, str(exc)) from exc
     except AgentExecutionError as exc:
         raise HTTPException(502, str(exc)) from exc
-    return AgentResponse(answer=result.answer)
+    return AgentResponse(answer=result.answer, sources=result.sources)
 
 
 @router.post("/code", response_model=CodeGenerationResponse)

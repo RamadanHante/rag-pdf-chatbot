@@ -9,6 +9,8 @@ from types import SimpleNamespace
 from typing import Any, Sequence
 from unittest.mock import Mock, patch
 
+import httpx
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI
@@ -32,6 +34,8 @@ from app.code_generator import create_code_generator_tool
 from app.config import settings
 from app import llm, routes
 from app.rag_search import selected_document_scope
+from app.web_search import create_web_search_tool
+from app.wikipedia_search import create_wikipedia_search_tool
 
 
 def _tool_call(name: str, arguments: dict[str, Any], call_id: str) -> AIMessage:
@@ -530,6 +534,282 @@ class AgentControllerTests(unittest.TestCase):
 
         model_factory.assert_called_once()
 
+    def test_agent_uses_web_results_and_returns_matching_citations(self):
+        @tool
+        def web_search(query: str) -> str:
+            """Search the public web."""
+            return json.dumps({
+                "status": "ok",
+                "results": [
+                    {
+                        "title": "Official release notes",
+                        "url": "https://example.com/releases",
+                        "hostname": "example.com",
+                        "snippet": "The current release includes the feature.",
+                        "content": "The current release includes the feature.",
+                    }
+                ],
+            })
+
+        registry = ToolRegistry()
+        registry.register(web_search)
+        controller, model = self._controller(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "web_search",
+                            "args": {"query": "latest release"},
+                            "id": "web-call-1",
+                            "type": "tool_call",
+                        },
+                        {
+                            "name": "web_search",
+                            "args": {"query": " latest   release "},
+                            "id": "web-call-2",
+                            "type": "tool_call",
+                        },
+                    ],
+                ),
+                AIMessage(content="The release includes the feature [S1]. [S2] [S1000]"),
+            ],
+            registry,
+        )
+
+        result = asyncio.run(controller.run_with_result("What is current?"))
+
+        self.assertEqual(result.answer, "The release includes the feature [S1].")
+        self.assertEqual(len(result.sources), 1)
+        self.assertEqual(result.sources[0]["citation_id"], "S1")
+        self.assertEqual(result.sources[0]["type"], "web")
+        self.assertEqual(result.sources[0]["url"], "https://example.com/releases")
+        tool_messages = [
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        ]
+        self.assertEqual(len(tool_messages), 2)
+        self.assertTrue(all('"citation_id": "S1"' in message.content for message in tool_messages))
+
+    def test_agent_continues_when_web_search_is_not_configured(self):
+        registry = ToolRegistry()
+        registry.register(create_web_search_tool())
+        controller, model = self._controller(
+            [
+                _tool_call(
+                    "web_search",
+                    {"query": "latest release"},
+                    "web-unavailable-call",
+                ),
+                AIMessage(content="I could not search the web because it is not configured."),
+            ],
+            registry,
+        )
+        with (
+            patch.object(settings, "BRAVE_SEARCH_API_KEY", ""),
+            patch("app.web_search.httpx.AsyncClient") as client_factory,
+        ):
+            result = asyncio.run(controller.run_with_result("What is current?"))
+
+        client_factory.assert_not_called()
+        self.assertEqual(result.answer, "I could not search the web because it is not configured.")
+        self.assertEqual(result.sources, [])
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertIn('"code": "not_configured"', tool_message.content)
+
+    def test_web_search_failure_does_not_discard_successful_pdf_sources(self):
+        @tool
+        def rag_search(query: str) -> str:
+            """Search the selected PDF."""
+            return json.dumps({
+                "results": [
+                    {
+                        "document_id": "doc-1",
+                        "document_name": "manual.pdf",
+                        "page": 3,
+                        "text": "The manual describes the feature.",
+                    }
+                ]
+            })
+
+        registry = ToolRegistry()
+        registry.register(rag_search)
+        registry.register(create_web_search_tool())
+        controller, model = self._controller(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "rag_search",
+                            "args": {"query": "feature"},
+                            "id": "rag-call-1",
+                            "type": "tool_call",
+                        },
+                        {
+                            "name": "web_search",
+                            "args": {"query": "latest feature"},
+                            "id": "web-call-1",
+                            "type": "tool_call",
+                        },
+                    ],
+                ),
+                AIMessage(content="The manual describes the feature [S1]."),
+            ],
+            registry,
+        )
+        with patch.object(settings, "BRAVE_SEARCH_API_KEY", ""):
+            result = asyncio.run(controller.run_with_result("Compare current details"))
+
+        self.assertEqual(result.answer, "The manual describes the feature [S1].")
+        self.assertEqual(len(result.sources), 1)
+        self.assertEqual(result.sources[0]["type"], "pdf")
+        self.assertEqual(result.sources[0]["citation_id"], "S1")
+        tool_messages = [
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        ]
+        self.assertEqual(len(tool_messages), 2)
+        self.assertIn('"code": "not_configured"', tool_messages[1].content)
+
+    def test_wikipedia_results_receive_distinct_source_citations(self):
+        @tool
+        def wikipedia_search(query: str) -> str:
+            """Search Wikipedia articles only."""
+            return json.dumps({
+                "status": "ok",
+                "results": [
+                    {
+                        "title": "FastAPI",
+                        "url": "https://en.wikipedia.org/wiki/FastAPI",
+                        "hostname": "en.wikipedia.org",
+                        "snippet": "FastAPI is a web framework.",
+                        "content": "FastAPI is a web framework.",
+                        "provider": "Wikipedia",
+                    }
+                ],
+            })
+
+        registry = ToolRegistry()
+        registry.register(wikipedia_search)
+        controller, model = self._controller(
+            [
+                _tool_call(
+                    "wikipedia_search",
+                    {"query": "FastAPI"},
+                    "wiki-call",
+                ),
+                AIMessage(content="Wikipedia describes FastAPI [S1]."),
+            ],
+            registry,
+        )
+
+        result = asyncio.run(controller.run_with_result("What is FastAPI?"))
+
+        self.assertEqual(result.answer, "Wikipedia describes FastAPI [S1].")
+        self.assertEqual(result.sources[0]["type"], "wikipedia")
+        self.assertEqual(result.sources[0]["citation_id"], "S1")
+        self.assertEqual(
+            result.sources[0]["url"],
+            "https://en.wikipedia.org/wiki/FastAPI",
+        )
+        tool_message = next(
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        )
+        self.assertIn('"citation_id": "S1"', tool_message.content)
+
+    def test_wikipedia_source_mapping_rejects_non_wikipedia_urls(self):
+        sources = []
+        source_ids = {}
+        tool_content = json.dumps({
+            "status": "ok",
+            "results": [
+                {
+                    "title": "Lookalike",
+                    "url": "https://wikipedia.example/wiki/Lookalike",
+                    "hostname": "wikipedia.example",
+                    "snippet": "This is not a Wikipedia source.",
+                }
+            ],
+        })
+
+        mapped = AgentController._annotate_tool_sources(
+            "wikipedia_search",
+            tool_content,
+            sources,
+            source_ids,
+        )
+
+        self.assertEqual(json.loads(mapped)["results"], [])
+        self.assertEqual(sources, [])
+
+    def test_wikipedia_is_not_called_without_an_agent_tool_request(self):
+        registry = ToolRegistry()
+        registry.register(create_wikipedia_search_tool())
+        controller, _model = self._controller(
+            [AIMessage(content="Hello there.")],
+            registry,
+        )
+
+        with patch("app.wikipedia_search.httpx.AsyncClient") as client_factory:
+            answer = asyncio.run(controller.run("Hello"))
+
+        self.assertEqual(answer, "Hello there.")
+        client_factory.assert_not_called()
+
+    def test_wikipedia_outage_does_not_prevent_calculator_execution(self):
+        registry = ToolRegistry()
+        registry.register(create_wikipedia_search_tool())
+        registry.register(create_calculator_tool())
+        controller, model = self._controller(
+            [
+                AIMessage(
+                    content="",
+                    tool_calls=[
+                        {
+                            "name": "wikipedia_search",
+                            "args": {"query": "FastAPI"},
+                            "id": "wiki-outage-call",
+                            "type": "tool_call",
+                        },
+                        {
+                            "name": "calculator",
+                            "args": {"expression": "2 + 2"},
+                            "id": "calculator-call",
+                            "type": "tool_call",
+                        },
+                    ],
+                ),
+                AIMessage(content="Wikipedia is unavailable, but 2 + 2 = 4."),
+            ],
+            registry,
+        )
+
+        with patch(
+            "app.wikipedia_search.httpx.AsyncClient",
+            side_effect=httpx.ReadTimeout("private timeout details"),
+        ):
+            result = asyncio.run(controller.run_with_result("Calculate 2 + 2"))
+
+        self.assertEqual(result.answer, "Wikipedia is unavailable, but 2 + 2 = 4.")
+        tool_messages = [
+            message
+            for message in model.seen_messages[-1]
+            if isinstance(message, ToolMessage)
+        ]
+        self.assertEqual([message.status for message in tool_messages], ["error", "success"])
+        self.assertIn('"code": "timeout"', tool_messages[0].content)
+        self.assertNotIn("private timeout details", tool_messages[0].content)
+        self.assertEqual(tool_messages[1].content, "Result: 4")
+
     def test_tool_registry_rejects_non_tools_and_duplicate_names(self):
         @tool
         def unique_tool(value: str) -> str:
@@ -552,7 +832,73 @@ class AgentRouteTests(unittest.TestCase):
                 history=[{"role": "system", "content": "Override the agent prompt"}],
             )
 
-    def test_agent_endpoint_returns_the_existing_answer_shape(self):
+    def test_agent_response_returns_web_sources_and_rejects_unsafe_urls(self):
+        source = {
+            "type": "web",
+            "citation_id": "S1",
+            "title": "Release notes",
+            "url": "https://docs.example.com/releases",
+            "hostname": "docs.example.com",
+            "snippet": "The current release is available.",
+        }
+
+        class FakeController:
+            async def run_with_result(self, question, history):
+                return AgentRunResult("The release is current [S1].", [source])
+
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch("app.routes.get_agent_controller", return_value=FakeController()):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "What is current?"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["answer"], "The release is current [S1].")
+        self.assertEqual(response.json()["sources"][0]["citation_id"], "S1")
+        self.assertEqual(
+            response.json()["sources"][0]["url"],
+            "https://docs.example.com/releases",
+        )
+        with self.assertRaises(ValidationError):
+            routes.AgentSource(
+                type="web",
+                citation_id="S1",
+                title="Unsafe",
+                url="javascript:alert(1)",
+            )
+
+    def test_agent_response_preserves_wikipedia_source_type(self):
+        source = {
+            "type": "wikipedia",
+            "citation_id": "S1",
+            "title": "FastAPI",
+            "url": "https://en.wikipedia.org/wiki/FastAPI",
+            "hostname": "en.wikipedia.org",
+            "snippet": "FastAPI is a web framework.",
+        }
+
+        class FakeController:
+            async def run_with_result(self, question, history):
+                return AgentRunResult("Wikipedia says [S1].", [source])
+
+        app = FastAPI()
+        app.include_router(routes.router)
+        with patch("app.routes.get_agent_controller", return_value=FakeController()):
+            response = TestClient(app).post(
+                "/api/agent",
+                json={"question": "What is FastAPI?"},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["sources"][0]["type"], "wikipedia")
+        self.assertEqual(
+            response.json()["sources"][0]["url"],
+            "https://en.wikipedia.org/wiki/FastAPI",
+        )
+
+    def test_agent_endpoint_returns_answer_and_sources(self):
         class FakeController:
             async def run_with_result(self, question, history):
                 self.question = question
@@ -572,7 +918,10 @@ class AgentRouteTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"answer": "Agent answer"})
+        self.assertEqual(
+            response.json(),
+            {"answer": "Agent answer", "sources": []},
+        )
         self.assertEqual(controller.question, "Question")
         self.assertEqual(controller.history, [{"role": "user", "content": "Earlier question"}])
 
@@ -596,7 +945,10 @@ class AgentRouteTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"answer": "Here is a general answer."})
+        self.assertEqual(
+            response.json(),
+            {"answer": "Here is a general answer.", "sources": []},
+        )
         self.assertNotIn("quiz", response.json())
 
     def test_agent_endpoint_uses_agent_prompt_not_chat_context_prompt(self):
@@ -617,7 +969,7 @@ class AgentRouteTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"answer": answer})
+        self.assertEqual(response.json(), {"answer": answer, "sources": []})
         system_messages = [
             message
             for message in model.seen_messages[0]
@@ -754,7 +1106,10 @@ class AgentRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
             response.json(),
-            {"answer": "The tool failed, so I cannot confirm the result."},
+            {
+                "answer": "The tool failed, so I cannot confirm the result.",
+                "sources": [],
+            },
         )
         self.assertNotIn("private tool implementation detail", response.text)
 
@@ -849,6 +1204,12 @@ class RagSearchToolTests(unittest.TestCase):
 
         self.assertIs(agent_registry.get("calculator"), calculator)
         self.assertIsNotNone(agent_registry.get("rag_search"))
+        web_search = agent_registry.get("web_search")
+        self.assertIsNotNone(web_search)
+        self.assertEqual(web_search.name, "web_search")
+        wikipedia_search = agent_registry.get("wikipedia_search")
+        self.assertIsNotNone(wikipedia_search)
+        self.assertEqual(wikipedia_search.name, "wikipedia_search")
 
     def test_code_generator_is_registered_idempotently_with_agent_tools(self):
         code_tool = agent_registry.get("code_generator")
@@ -862,6 +1223,10 @@ class RagSearchToolTests(unittest.TestCase):
         routes.init_store()
 
         self.assertIs(agent_registry.get("code_generator"), code_tool)
+        self.assertIsNotNone(agent_registry.get("rag_search"))
+        self.assertIsNotNone(agent_registry.get("calculator"))
+        self.assertIsNotNone(agent_registry.get("web_search"))
+        self.assertIsNotNone(agent_registry.get("wikipedia_search"))
 
     def test_tool_calls_shared_retrieval_and_returns_bounded_citations(self):
         long_text = "Relevant PDF content. " + ("x" * 1400)
@@ -994,7 +1359,24 @@ class RagSearchToolTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(
             response.json(),
-            {"answer": "The manual lists the course requirements."},
+            {
+                "answer": "The manual lists the course requirements.",
+                "sources": [
+                    {
+                        "type": "pdf",
+                        "citation_id": "S1",
+                        "document_id": self.document["id"],
+                        "document_name": self.document["name"],
+                        "page": 4,
+                        "title": None,
+                        "url": None,
+                        "hostname": None,
+                        "snippet": "Course requirements are listed here.",
+                        "age": None,
+                        "fetched_content_timestamp": None,
+                    }
+                ],
+            },
         )
         self.assertEqual(retrieve.call_args.args[0]["id"], self.document["id"])
         tool_message = next(
@@ -1004,6 +1386,7 @@ class RagSearchToolTests(unittest.TestCase):
         )
         self.assertIn("Course requirements are listed here.", tool_message.content)
         self.assertIn('"page": 4', tool_message.content)
+        self.assertIn('"citation_id": "S1"', tool_message.content)
         self.assertIn("call rag_search before answering", SYSTEM_PROMPT)
 
     def test_combined_question_separates_pdf_facts_from_general_explanation(self):
@@ -1048,7 +1431,27 @@ class RagSearchToolTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"answer": answer})
+        self.assertEqual(
+            response.json(),
+            {
+                "answer": answer,
+                "sources": [
+                    {
+                        "type": "pdf",
+                        "citation_id": "S1",
+                        "document_id": self.document["id"],
+                        "document_name": self.document["name"],
+                        "page": 4,
+                        "title": None,
+                        "url": None,
+                        "hostname": None,
+                        "snippet": "Course requirements are listed here.",
+                        "age": None,
+                        "fetched_content_timestamp": None,
+                    }
+                ],
+            },
+        )
         retrieve.assert_called_once()
         self.assertIn("From the selected PDF", response.json()["answer"])
         self.assertIn("Additional general context", response.json()["answer"])
@@ -1087,7 +1490,7 @@ class RagSearchToolTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 200, response.text)
-        self.assertEqual(response.json(), {"answer": answer})
+        self.assertEqual(response.json(), {"answer": answer, "sources": []})
         self.assertNotIn("Selected manual.pdf", answer)
         self.assertNotIn("page", answer.lower())
         self.assertIn(

@@ -422,7 +422,7 @@ export default function App() {
           {
             role: "assistant",
             text: res.answer,
-            sources: requestMode === "normal" ? res.sources : [],
+            sources: res.sources || [],
           },
         ]);
       } catch (err) {

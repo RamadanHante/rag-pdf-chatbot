@@ -43,6 +43,9 @@ class Settings:
     CODE_GENERATION_MAX_TOKENS: int = _int("CODE_GENERATION_MAX_TOKENS", 16384)
     LLM_TIMEOUT_SECONDS: int = _int("LLM_TIMEOUT_SECONDS", 60)
 
+    # --- Optional Agent Mode web search ---
+    BRAVE_SEARCH_API_KEY: str = os.environ.get("BRAVE_SEARCH_API_KEY", "")
+
     # --- Embeddings (independent of the LLM) ---
     # "local"  -> ChromaDB's built-in ONNX MiniLM model (free, no key, downloads once)
     # "voyage" -> Voyage AI API (needs VOYAGE_API_KEY)

@@ -63,6 +63,42 @@ try {
       }],
     },
     { role: "assistant", text: "A normal conversational answer.", sources: [] },
+    {
+      role: "assistant",
+      text: "Current answer [S1].",
+      sources: [
+        {
+          type: "web",
+          citation_id: "S1",
+          title: "Current release notes",
+          url: "https://docs.example.com/latest?version=1",
+          hostname: "docs.example.com",
+          snippet: "The current release is available.",
+        },
+        {
+          type: "web",
+          citation_id: "S2",
+          title: "Unsafe source",
+          url: "javascript:alert(1)",
+          hostname: "unsafe.example.com",
+          snippet: "This must not render.",
+        },
+      ],
+    },
+    {
+      role: "assistant",
+      text: "Wikipedia background [S2].",
+      sources: [
+        {
+          type: "wikipedia",
+          citation_id: "S2",
+          title: "FastAPI",
+          url: "https://en.wikipedia.org/wiki/FastAPI",
+          hostname: "en.wikipedia.org",
+          snippet: "FastAPI is a web framework.",
+        },
+      ],
+    },
     { role: "user", text: "Keep **user text** plain.", sources: [] },
   ];
   const html = renderToStaticMarkup(
@@ -84,6 +120,18 @@ try {
     ["escaped asterisks stay literal", /\*literal asterisks\*/],
     ["citation page", /Page 7/],
     ["citation excerpt", /Citation excerpt/],
+    ["web source title", /Current release notes/],
+    [
+      "safe external source link",
+      /href="https:\/\/docs\.example\.com\/latest\?version=1" target="_blank" rel="noopener noreferrer"/,
+    ],
+    ["web source citation id", /<div class="source-page">S1<\/div>/],
+    ["web source excerpt", /The current release is available\./],
+    ["PDF and web sources distinguished", /Web sources/],
+    ["Wikipedia source type is explicit", /Wikipedia sources/],
+    ["Wikipedia source badge", /<span class="source-icon">WIKI<\/span>/],
+    ["Wikipedia article link", /href="https:\/\/en\.wikipedia\.org\/wiki\/FastAPI"/],
+    ["Wikipedia snippet", /FastAPI is a web framework\./],
     ["normal answer", /A normal conversational answer\./],
     ["user text remains plain", /Keep \*\*user text\*\* plain\./],
     ["raw HTML is escaped", /&lt;img src=x onerror=alert\(1\)&gt;/],
@@ -92,7 +140,7 @@ try {
   }
   assert.doesNotMatch(
     html,
-    /<img\b[^>]*onerror=|href="javascript:/i,
+    /<img\b[^>]*onerror=|href="javascript:|This must not render/i,
     "unsafe HTML or link protocol was rendered",
   );
   console.log("ChatPage Markdown, plain-text, safety, and citation checks passed.");

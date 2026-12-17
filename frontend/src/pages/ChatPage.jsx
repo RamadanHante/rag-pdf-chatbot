@@ -6,24 +6,125 @@ import UploadPanel from "../components/UploadPanel.jsx";
 import StatusBadge from "../components/StatusBadge.jsx";
 
 function Sources({ sources }) {
-  if (!sources?.length) return null;
-  const pages = [...new Set(sources.map((s) => s.page))].sort((a, b) => a - b);
-  const name = sources[0].document_name;
-  return (
-    <details className="sources">
-      <summary>
-        <span className="source-icon">SRC</span>
-        <span>{name}</span>
-        <span className="source-pages">{pages.map((page) => `p. ${page}`).join("  ")}</span>
-      </summary>
-      {sources.map((s, i) => (
-        <blockquote key={i}>
-          <div className="source-page">Page {s.page}</div>
-          {s.snippet}
-        </blockquote>
-      ))}
-    </details>
+  const pdfSources = (sources || []).filter(
+    (source) =>
+      source?.type === "pdf" ||
+      (!source?.type && source?.document_name && Number.isInteger(source?.page))
   );
+  const webSources = (sources || []).filter(
+    (source) => source?.type === "web" && safeWebUrl(source?.url)
+  );
+  const wikipediaSources = (sources || []).filter(
+    (source) => source?.type === "wikipedia" && safeWebUrl(source?.url)
+  );
+  if (!pdfSources.length && !webSources.length && !wikipediaSources.length) {
+    return null;
+  }
+
+  const pages = [...new Set(pdfSources.map((source) => source.page))].sort(
+    (a, b) => a - b
+  );
+  const name = pdfSources[0]?.document_name;
+  return (
+    <>
+      {pdfSources.length > 0 && (
+        <details className="sources">
+          <summary>
+            <span className="source-icon">PDF</span>
+            <span>{name || "PDF sources"}</span>
+            <span className="source-pages">
+              {pages.map((page) => `p. ${page}`).join("  ")}
+            </span>
+          </summary>
+          {pdfSources.map((source, index) => (
+            <blockquote key={source.citation_id || index}>
+              <div className="source-page">
+                {source.citation_id ? `${source.citation_id} · ` : ""}
+                Page {source.page}
+              </div>
+              {source.snippet}
+            </blockquote>
+          ))}
+        </details>
+      )}
+      {webSources.length > 0 && (
+        <details className="sources">
+          <summary>
+            <span className="source-icon">WEB</span>
+            <span>Web sources</span>
+            <span className="source-pages">{webSources.length}</span>
+          </summary>
+          {webSources.map((source, index) => {
+            const url = safeWebUrl(source.url);
+            const hostname = source.hostname || new URL(url).hostname;
+            return (
+              <blockquote key={source.citation_id || source.url || index}>
+                <div className="source-page">{source.citation_id || "Web source"}</div>
+                <a
+                  className="web-source-link"
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {source.title || hostname}
+                </a>
+                <div className="web-source-host">{hostname}</div>
+                {source.snippet && (
+                  <p className="web-source-snippet">{source.snippet}</p>
+                )}
+              </blockquote>
+            );
+          })}
+        </details>
+      )}
+      {wikipediaSources.length > 0 && (
+        <details className="sources">
+          <summary>
+            <span className="source-icon">WIKI</span>
+            <span>Wikipedia sources</span>
+            <span className="source-pages">{wikipediaSources.length}</span>
+          </summary>
+          {wikipediaSources.map((source, index) => {
+            const url = safeWebUrl(source.url);
+            return (
+              <blockquote key={source.citation_id || source.url || index}>
+                <div className="source-page">{source.citation_id || "Wikipedia"}</div>
+                <a
+                  className="web-source-link"
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  {source.title || "Wikipedia article"}
+                </a>
+                <div className="web-source-host">en.wikipedia.org</div>
+                {source.snippet && (
+                  <p className="web-source-snippet">{source.snippet}</p>
+                )}
+              </blockquote>
+            );
+          })}
+        </details>
+      )}
+    </>
+  );
+}
+
+function safeWebUrl(value) {
+  try {
+    const url = new URL(value);
+    if (
+      !["http:", "https:"].includes(url.protocol) ||
+      !url.hostname ||
+      url.username ||
+      url.password
+    ) {
+      return null;
+    }
+    return url.href;
+  } catch {
+    return null;
+  }
 }
 
 export default function ChatPage({

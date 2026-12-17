@@ -251,7 +251,7 @@ class QuizRouteTests(unittest.TestCase):
         self.assertIn("temporarily unavailable", response.json()["detail"])
         self.assertNotIn("private timeout details", response.text)
 
-    def test_existing_chat_and_agent_response_shapes_are_unchanged(self):
+    def test_existing_chat_shape_and_agent_sources_shape(self):
         chat_response = {
             "answer": "Chat answer",
             "sources": [],
@@ -262,7 +262,7 @@ class QuizRouteTests(unittest.TestCase):
             async def run_with_result(self, question, history):
                 self.question = question
                 self.history = history
-                return SimpleNamespace(answer="Agent answer")
+                return SimpleNamespace(answer="Agent answer", sources=[])
 
         controller = FakeAgentController()
         with (
@@ -278,7 +278,7 @@ class QuizRouteTests(unittest.TestCase):
         self.assertEqual(chat.status_code, 200)
         self.assertEqual(chat.json(), chat_response)
         self.assertEqual(agent.status_code, 200)
-        self.assertEqual(agent.json(), {"answer": "Agent answer"})
+        self.assertEqual(agent.json(), {"answer": "Agent answer", "sources": []})
         self.assertEqual(controller.question, "General question")
 
 

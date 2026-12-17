@@ -20,7 +20,20 @@ const conversations = {
   ],
   "document-1": [
     { role: "user", text: "Document question" },
-    { role: "assistant", text: "Document answer", sources: [] },
+    {
+      role: "assistant",
+      text: "Document answer",
+      sources: [
+        {
+          type: "web",
+          citation_id: "S1",
+          title: "Release notes",
+          url: "https://docs.example.com/releases",
+          hostname: "docs.example.com",
+          snippet: "A current release note.",
+        },
+      ],
+    },
     {
       role: "error",
       text: "Request failed",
