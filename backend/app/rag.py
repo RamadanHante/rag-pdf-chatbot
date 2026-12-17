@@ -2,6 +2,7 @@
 import threading
 import uuid
 from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import List, Optional
 
 from . import vectorstore
@@ -21,6 +22,9 @@ NOT_FOUND = "I couldn't find the answer to that in the selected document."
 MAX_HISTORY_MESSAGES = 6  # 3 question/answer pairs sent back to Claude
 _lock = threading.RLock()
 _chat_store: Optional[ChatStore] = None
+_request_chat_store: ContextVar[Optional[ChatStore]] = ContextVar(
+    "rag_request_chat_store", default=None
+)
 
 
 def init_chat_store(path) -> ChatStore:
@@ -30,16 +34,28 @@ def init_chat_store(path) -> ChatStore:
 
 
 def get_chat_store() -> ChatStore:
+    request_store = _request_chat_store.get()
+    if request_store is not None:
+        return request_store
     if _chat_store is None:
         raise RuntimeError("Chat storage is not initialized.")
     return _chat_store
 
 
+@contextmanager
+def chat_store_scope(store: ChatStore):
+    token: Token = _request_chat_store.set(store)
+    try:
+        yield
+    finally:
+        _request_chat_store.reset(token)
+
+
 def _history(session_id: Optional[str]) -> List[dict]:
-    if not session_id or _chat_store is None:
+    if not session_id:
         return []
     with _lock:
-        session = _chat_store.history(session_id)
+        session = get_chat_store().history(session_id)
         if not session:
             return []
         return [

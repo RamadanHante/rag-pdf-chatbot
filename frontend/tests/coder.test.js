@@ -48,16 +48,17 @@ try {
     code: "<h1>Hello</h1>",
     language: "HTML",
   });
-  assert.equal(requests[0].url, "/api/code");
-  assert.deepEqual(JSON.parse(requests[0].options.body), payload);
+  assert.equal(requests[0].url, "/api/guest/session");
+  assert.equal(requests[1].url, "/api/code");
+  assert.deepEqual(JSON.parse(requests[1].options.body), payload);
   const improvementPayload = {
     instructions: "Add a footer",
     language: "HTML",
     current_code: "<main>Existing source</main>",
   };
   await api.improveCode(improvementPayload);
-  assert.equal(requests[1].url, "/api/code/improve");
-  assert.deepEqual(JSON.parse(requests[1].options.body), improvementPayload);
+  assert.equal(requests[2].url, "/api/code/improve");
+  assert.deepEqual(JSON.parse(requests[2].options.body), improvementPayload);
 
   const generatedProjectCases = [
     {

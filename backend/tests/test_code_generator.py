@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from api_test_helpers import guest_test_client as TestClient
 from pydantic import ValidationError
 
 from app import routes

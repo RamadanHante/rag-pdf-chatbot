@@ -20,8 +20,9 @@ log = logging.getLogger("rag.storage")
 
 
 class DocumentStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, pdf_dir: Optional[Path] = None):
         self._path = path
+        self._pdf_dir = pdf_dir or settings.pdf_dir
         self._lock = threading.RLock()
         self._docs: Dict[str, dict] = {}
         self._load()
@@ -115,6 +116,15 @@ class DocumentStore:
             if not doc:
                 return None
             previous = dict(doc)
+            if "progress" in fields:
+                try:
+                    requested = int(fields["progress"])
+                except (TypeError, ValueError):
+                    return None
+                requested = max(0, min(requested, 100))
+                fields["progress"] = max(doc["progress"], requested)
+            if all(doc.get(key) == value for key, value in fields.items()):
+                return dict(doc)
             doc.update(fields)
             try:
                 self._save()
@@ -136,7 +146,7 @@ class DocumentStore:
 
     def pdf_path(self, doc_id: str) -> Path:
         # Internal, generated filename only; the uploaded name is never used on disk (NFR-05).
-        return settings.pdf_dir / f"{doc_id}.pdf"
+        return self._pdf_dir / f"{doc_id}.pdf"
 
 
 class SessionDocumentMismatch(ValueError):

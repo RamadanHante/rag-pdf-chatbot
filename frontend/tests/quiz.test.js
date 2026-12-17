@@ -192,9 +192,10 @@ try {
     question_type: "single_choice",
   };
   await api.sendQuiz(generalRequest);
-  assert.equal(requests[0].url, "/api/quiz");
-  assert.deepEqual(JSON.parse(requests[0].options.body), generalRequest);
-  assert.equal(requests[0].options.headers["X-Selected-Document-ID"], undefined);
+  assert.equal(requests[0].url, "/api/guest/session");
+  assert.equal(requests[1].url, "/api/quiz");
+  assert.deepEqual(JSON.parse(requests[1].options.body), generalRequest);
+  assert.equal(requests[1].options.headers["X-Selected-Document-ID"], undefined);
 
   const pdfRequest = {
     source: "selected_pdf",
@@ -203,9 +204,9 @@ try {
     question_type: "multiple_select",
   };
   await api.sendQuiz(pdfRequest, "document-7");
-  assert.equal(requests[1].url, "/api/quiz");
-  assert.deepEqual(JSON.parse(requests[1].options.body), pdfRequest);
-  assert.equal(requests[1].options.headers["X-Selected-Document-ID"], "document-7");
+  assert.equal(requests[2].url, "/api/quiz");
+  assert.deepEqual(JSON.parse(requests[2].options.body), pdfRequest);
+  assert.equal(requests[2].options.headers["X-Selected-Document-ID"], "document-7");
   assert.throws(() => api.sendQuiz(pdfRequest), /Select a ready PDF/);
   assert.throws(() => api.sendQuiz(pdfRequest, "  "), /Select a ready PDF/);
 

@@ -3,9 +3,11 @@ import json
 import logging
 import os
 import re
+from contextlib import contextmanager
+from contextvars import ContextVar, Token
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, File, Header, HTTPException, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from . import rag, vectorstore
@@ -29,8 +31,9 @@ from .code_generator import (
     normalize_language,
 )
 from .config import settings
-from .embeddings import EmbeddingError, collection_name
+from .embeddings import EmbeddingError
 from .ingestion import ingest_document, ingestion_lock
+from .guest_data import GuestDataContext, get_guest_data_context
 from .llm import LLMError
 from .quiz_models import QuizRequest, QuizResponse
 from .quiz_service import QuizGenerationError, generate_quiz
@@ -52,6 +55,9 @@ router = APIRouter(prefix="/api")
 
 store: DocumentStore = None  # set by main.py at startup
 chat_store: ChatStore = None
+_request_guest_context: ContextVar[Optional[GuestDataContext]] = ContextVar(
+    "route_guest_data_context", default=None
+)
 
 
 def init_store() -> DocumentStore:
@@ -78,13 +84,24 @@ def init_store() -> DocumentStore:
 
 
 def _get_document_store() -> DocumentStore:
-    if store is None:
-        raise RuntimeError("Document storage is not initialized.")
-    return store
+    context = _request_guest_context.get()
+    if context is None:
+        raise RuntimeError("Guest document storage is not available for this request.")
+    return context.document_store
 
 
-def _ready_document(doc_id: str) -> dict:
-    doc = store.get(doc_id)
+@contextmanager
+def _guest_context_scope(context: GuestDataContext):
+    token: Token = _request_guest_context.set(context)
+    try:
+        with rag.chat_store_scope(context.chat_store):
+            yield
+    finally:
+        _request_guest_context.reset(token)
+
+
+def _ready_document(doc_id: str, document_store: DocumentStore) -> dict:
+    doc = document_store.get(doc_id)
     if not doc:
         raise HTTPException(404, "That document no longer exists. Please select another one.")
     if doc["status"] != READY:
@@ -131,7 +148,12 @@ def _public(doc: dict) -> dict:
 
 
 @router.post("/documents", status_code=202)
-async def upload_document(background: BackgroundTasks, file: UploadFile = File(...)):
+async def upload_document(
+    background: BackgroundTasks,
+    file: UploadFile = File(...),
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
+    store = context.document_store
     display_name = re.sub(r"[\x00-\x1f]", "", (file.filename or "document.pdf"))[:200]
     if not display_name.lower().endswith(".pdf"):
         raise HTTPException(400, "Only PDF files are supported. Please choose a file ending in .pdf.")
@@ -141,7 +163,12 @@ async def upload_document(background: BackgroundTasks, file: UploadFile = File(.
         raise HTTPException(400, "This file is not a valid PDF.")
 
     # Create the record first so we have a safe internal id for the filename.
-    doc = store.create(display_name, 0, settings.EMBEDDING_PROVIDER, collection_name())
+    doc = store.create(
+        display_name,
+        0,
+        settings.EMBEDDING_PROVIDER,
+        context.collection_name,
+    )
     path = store.pdf_path(doc["id"])
     temp_path = path.with_name(f".{path.name}.uploading")
     size = len(head)
@@ -186,20 +213,27 @@ async def upload_document(background: BackgroundTasks, file: UploadFile = File(.
 
 
 @router.get("/documents")
-def list_documents():
-    return [_public(d) for d in store.list()]
+def list_documents(context: GuestDataContext = Depends(get_guest_data_context)):
+    return [_public(d) for d in context.document_store.list()]
 
 
 @router.get("/documents/{doc_id}")
-def get_document(doc_id: str):
-    doc = store.get(doc_id)
+def get_document(
+    doc_id: str,
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
+    doc = context.document_store.get(doc_id)
     if not doc:
         raise HTTPException(404, "Document not found.")
     return _public(doc)
 
 
 @router.delete("/documents/{doc_id}")
-def delete_document(doc_id: str):
+def delete_document(
+    doc_id: str,
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
+    store = context.document_store
     doc = store.get(doc_id)
     if not doc:
         raise HTTPException(404, "Document not found.")
@@ -211,7 +245,8 @@ def delete_document(doc_id: str):
             raise HTTPException(500, "The document's search index could not be removed. Please try again.")
         store.pdf_path(doc_id).unlink(missing_ok=True)
         store.delete(doc_id)
-        rag.delete_document_sessions(doc_id)
+        with rag.chat_store_scope(context.chat_store):
+            rag.delete_document_sessions(doc_id)
     return {"deleted": doc_id}
 
 
@@ -225,15 +260,24 @@ class ChatRequest(BaseModel):
 
 
 @router.post("/chat")
-def chat(req: ChatRequest):
+def chat(
+    req: ChatRequest,
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
     question = req.question.strip()
     if not question:
         raise HTTPException(400, "Please type a question.")
-    _ready_document(req.document_id)
+    _ready_document(req.document_id, context.document_store)
     try:
-        return rag.answer_question(
-            store, req.document_id, question, req.session_id, req.top_k, req.request_id
-        )
+        with rag.chat_store_scope(context.chat_store):
+            return rag.answer_question(
+                context.document_store,
+                req.document_id,
+                question,
+                req.session_id,
+                req.top_k,
+                req.request_id,
+            )
     except DocumentNotFound as exc:
         raise HTTPException(404, str(exc))
     except SessionDocumentMismatch as exc:
@@ -252,16 +296,23 @@ def chat(req: ChatRequest):
 
 
 @router.delete("/chat/session/{session_id}")
-def clear_session(session_id: str):
-    with rag.chat_lock():
+def clear_session(
+    session_id: str,
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
+    with rag.chat_store_scope(context.chat_store), rag.chat_lock():
         rag.clear_session(session_id)
     return {"cleared": session_id}
 
 
 @router.get("/chat/session/{session_id}")
-def get_session_history(session_id: str, document_id: Optional[str] = None):
+def get_session_history(
+    session_id: str,
+    document_id: Optional[str] = None,
+    context: GuestDataContext = Depends(get_guest_data_context),
+):
     try:
-        session = chat_store.history(session_id, document_id)
+        session = context.chat_store.history(session_id, document_id)
     except SessionDocumentMismatch as exc:
         raise HTTPException(409, str(exc))
     if not session:
@@ -278,6 +329,7 @@ def quiz(
     x_selected_document_id: Optional[str] = Header(
         default=None, alias="X-Selected-Document-ID"
     ),
+    context: GuestDataContext = Depends(get_guest_data_context),
 ) -> QuizResponse:
     selected_document_id = None
     if req.source == "selected_pdf":
@@ -292,7 +344,7 @@ def quiz(
         return generate_quiz(
             req,
             selected_document_id=selected_document_id,
-            document_store=_get_document_store() if selected_document_id else None,
+            document_store=context.document_store if selected_document_id else None,
         )
     except QuizGenerationError as exc:
         raise HTTPException(exc.status_code, exc.message) from exc
@@ -363,14 +415,16 @@ class CodeImprovementRequest(CodeGenerationInput):
 
 
 @router.post("/agent", response_model=AgentResponse)
-async def agent(req: AgentRequest) -> AgentResponse:
+async def agent(
+    req: AgentRequest,
+    context: GuestDataContext = Depends(get_guest_data_context),
+) -> AgentResponse:
     if req.document_id:
-        _ready_document(req.document_id)
+        _ready_document(req.document_id, context.document_store)
     try:
-        with selected_document_scope(req.document_id):
+        with _guest_context_scope(context), selected_document_scope(req.document_id):
             result = await get_agent_controller().run_with_result(
-                req.question,
-                [message.model_dump() for message in req.history],
+                req.question, [message.model_dump() for message in req.history]
             )
     except AgentInputError as exc:
         raise HTTPException(400, str(exc)) from exc
@@ -384,6 +438,7 @@ async def agent(req: AgentRequest) -> AgentResponse:
 @router.post("/code", response_model=CodeGenerationResponse)
 async def generate_code_endpoint(
     req: CodeGenerationInput,
+    context: GuestDataContext = Depends(get_guest_data_context),
 ) -> CodeGenerationResponse:
     try:
         code, language = await generate_code(
@@ -406,6 +461,7 @@ async def generate_code_endpoint(
 @router.post("/code/improve", response_model=CodeGenerationResponse)
 async def improve_code_endpoint(
     req: CodeImprovementRequest,
+    context: GuestDataContext = Depends(get_guest_data_context),
 ) -> CodeGenerationResponse:
     if not req.instructions.strip():
         raise HTTPException(422, "Describe the code change you want to make.")
@@ -414,12 +470,12 @@ async def improve_code_endpoint(
 
     reference_context = None
     if req.document_id:
-        _ready_document(req.document_id)
+        _ready_document(req.document_id, context.document_store)
         search_tool = agent_registry.get("rag_search")
         if search_tool is None:
             raise HTTPException(503, "PDF search is unavailable. Please try again.")
         try:
-            with selected_document_scope(req.document_id):
+            with _guest_context_scope(context), selected_document_scope(req.document_id):
                 search_result = await search_tool.ainvoke(
                     {"query": req.instructions.strip()}
                 )

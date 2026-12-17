@@ -69,13 +69,20 @@ export function readAppearanceSettings() {
       return createDefaultAppearanceSettings();
     }
 
-    return {
-      dark: sanitizeModeAppearance(parsed.dark, "dark"),
-      light: sanitizeModeAppearance(parsed.light, "light"),
-    };
+    return sanitizeAppearanceSettings(parsed);
   } catch {
     return createDefaultAppearanceSettings();
   }
+}
+
+export function sanitizeAppearanceSettings(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return createDefaultAppearanceSettings();
+  }
+  return {
+    dark: sanitizeModeAppearance(value.dark, "dark"),
+    light: sanitizeModeAppearance(value.light, "light"),
+  };
 }
 
 export function writeAppearanceSettings(settings) {

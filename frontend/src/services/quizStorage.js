@@ -3,6 +3,11 @@ import {
   getQuizProgress,
   isQuestionAnswered,
 } from "../quizLogic.js";
+import {
+  getAccountUserId,
+  getOptionalAccountClient,
+  throwIfSupabaseError,
+} from "./accountData.js";
 
 const DATABASE_NAME = "documind-quiz-library";
 const DATABASE_VERSION = 1;
@@ -221,8 +226,124 @@ export function createQuizStorage(indexedDBProvider = () => globalThis.indexedDB
 
 const quizStorage = createQuizStorage();
 
-export const loadQuizzes = () => quizStorage.loadQuizzes();
-export const saveQuiz = (record) => quizStorage.saveQuiz(record);
-export const deleteQuiz = (id) => quizStorage.deleteQuiz(id);
-export const loadActiveQuizId = () => quizStorage.loadActiveQuizId();
-export const saveActiveQuizId = (id) => quizStorage.saveActiveQuizId(id);
+export async function loadQuizzes(expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return quizStorage.loadQuizzes();
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before quizzes could be loaded.");
+  }
+  const { data, error } = await client
+    .from("account_quizzes")
+    .select("payload")
+    .eq("owner_id", ownerId)
+    .order("updated_at", { ascending: false });
+  throwIfSupabaseError(error, "load quizzes");
+  return (data || []).map((row) => row.payload);
+}
+
+export function loadGuestQuizzes() {
+  return quizStorage.loadQuizzes();
+}
+
+export function saveGuestQuiz(record) {
+  return quizStorage.saveQuiz(record);
+}
+
+export async function saveQuiz(record, expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return quizStorage.saveQuiz(record);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before the quiz could be imported.");
+  }
+  const { error } = await client.from("account_quizzes").upsert(
+    {
+      id: record.id,
+      owner_id: ownerId,
+      document_id: record.documentId || null,
+      payload: record,
+      updated_at: record.updatedAt || new Date().toISOString(),
+    },
+    { onConflict: "id" },
+  );
+  throwIfSupabaseError(error, "save quiz");
+}
+
+export async function deleteQuiz(id, expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return quizStorage.deleteQuiz(id);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before the quiz could be deleted.");
+  }
+  const { error } = await client
+    .from("account_quizzes")
+    .delete()
+    .eq("id", id)
+    .eq("owner_id", ownerId);
+  throwIfSupabaseError(error, "delete quiz");
+}
+
+export async function loadActiveQuizId(expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return quizStorage.loadActiveQuizId();
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before quiz selection could be loaded.");
+  }
+  const { data, error } = await client
+    .from("account_preferences")
+    .select("preferences")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+  throwIfSupabaseError(error, "load quiz selection");
+  const id = data?.preferences?.activeQuizId;
+  return typeof id === "string" ? id : null;
+}
+
+export async function saveActiveQuizId(id, expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return quizStorage.saveActiveQuizId(id);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before quiz selection could be saved.");
+  }
+  const { data, error: readError } = await client
+    .from("account_preferences")
+    .select("preferences")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+  throwIfSupabaseError(readError, "load account preferences");
+  const updates = {
+    preferences: { ...(data?.preferences || {}), activeQuizId: id },
+    updated_at: new Date().toISOString(),
+  };
+  if (data) {
+    const { error } = await client
+      .from("account_preferences")
+      .update(updates)
+      .eq("owner_id", ownerId);
+    throwIfSupabaseError(error, "save quiz selection");
+  } else {
+    const { error } = await client
+      .from("account_preferences")
+      .insert({ owner_id: ownerId, ...updates });
+    throwIfSupabaseError(error, "save quiz selection");
+  }
+}

@@ -1,6 +1,6 @@
 """Page-aware recursive text chunking with overlap (FR-04)."""
 import re
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 _SEPARATORS = ["\n\n", "\n", ". ", " "]
 
@@ -57,13 +57,18 @@ def split_text(text: str, size: int, overlap: int) -> List[str]:
 
 
 def chunk_pages(
-    pages: List[Tuple[int, str]], size: int, overlap: int
+    pages: List[Tuple[int, str]],
+    size: int,
+    overlap: int,
+    on_page_chunked: Optional[Callable[[int, int], None]] = None,
 ) -> List[dict]:
     """Chunk each page separately so every chunk has an exact page number."""
     result: List[dict] = []
-    for page_number, text in pages:
+    for completed_pages, (page_number, text) in enumerate(pages, start=1):
         for piece in split_text(text, size, overlap):
             result.append(
                 {"text": piece, "page": page_number, "chunk_index": len(result)}
             )
+        if on_page_chunked is not None:
+            on_page_chunked(completed_pages, len(pages))
     return result

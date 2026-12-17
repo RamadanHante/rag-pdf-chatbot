@@ -16,9 +16,12 @@
     "test:byoks": "node tests/byoks.test.js",
     "test:quiz": "node tests/quiz.test.js",
     "test:quiz-storage": "node tests/quiz-storage.test.js",
-    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:coder && npm run test:code-project-storage && npm run test:agent-persistence && npm run test:appearance && npm run test:byoks && npm run test:quiz && npm run test:quiz-storage"
+    "test:auth": "node tests/auth.test.js",
+    "test:account-data": "node tests/account-data.test.js",
+    "test:frontend": "npm run test:markdown && npm run test:chat-mode && npm run test:coder && npm run test:code-project-storage && npm run test:agent-persistence && npm run test:appearance && npm run test:byoks && npm run test:quiz && npm run test:quiz-storage && npm run test:auth && npm run test:account-data"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.57.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",

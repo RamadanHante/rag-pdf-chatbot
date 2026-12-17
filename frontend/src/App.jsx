@@ -7,6 +7,12 @@ import DocumentsPage from "./pages/DocumentsPage.jsx";
 import SettingsPage from "./pages/SettingsPage.jsx";
 import AboutPage from "./pages/AboutPage.jsx";
 import ByoksPage from "./pages/ByoksPage.jsx";
+import AccountMenu from "./components/AccountMenu.jsx";
+import { useAuth } from "./auth/AuthContext.jsx";
+import {
+  recoverGuestSession,
+  subscribeGuestSessionRecovery,
+} from "./guestApiSession.js";
 import * as api from "./api.js";
 import {
   readAgentConversations,
@@ -20,16 +26,29 @@ import {
   getNextBackgroundImage,
   LIGHT_COLOR_PALETTE,
   readAppearanceSettings,
+  sanitizeAppearanceSettings,
   updateModeAppearance,
   writeAppearanceSettings,
 } from "./appearanceSettings.js";
+import {
+  loadAccountPreferences,
+  saveAccountPreferences,
+} from "./services/accountData.js";
 import {
   darkBackgroundImages,
   lightBackgroundImages,
 } from "virtual:documind-background-images";
 
-const newSessionId = () =>
-  (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random());
+const newSessionId = () => {
+  if (globalThis.crypto?.randomUUID) return globalThis.crypto.randomUUID();
+  const bytes = globalThis.crypto?.getRandomValues
+    ? globalThis.crypto.getRandomValues(new Uint8Array(16))
+    : Uint8Array.from({ length: 16 }, () => Math.floor(Math.random() * 256));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map((value) => value.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+};
 const GENERAL_AGENT_SCOPE = "__general__";
 
 const read = (key, fallback) => {
@@ -64,6 +83,15 @@ const readTheme = () => {
 };
 
 export default function App() {
+  const {
+    initializing: authInitializing,
+    restoreFailed,
+    guestModeOverride,
+    continueAsGuest,
+    user,
+  } = useAuth();
+  const [hydratedUserId, setHydratedUserId] = useState(null);
+  const [preferencesReadyUserId, setPreferencesReadyUserId] = useState(null);
   const [page, setPage] = useState("chat");
   const [menuOpen, setMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
@@ -72,7 +100,13 @@ export default function App() {
   const [documents, setDocuments] = useState([]);
   const [activeId, setActiveId] = useState(read("activeDocId", ""));
   const [uploads, setUploads] = useState([]); // in-flight / failed uploads
+  const [guestRecoveryRequired, setGuestRecoveryRequired] = useState(false);
+  const [guestRecoveryBusy, setGuestRecoveryBusy] = useState(false);
+  const [guestRecoveryError, setGuestRecoveryError] = useState("");
+  const [accountSyncError, setAccountSyncError] = useState("");
   const [messages, setMessages] = useState([]);
+  const [accountChatSessions, setAccountChatSessions] = useState({});
+  const [accountAgentSessions, setAccountAgentSessions] = useState({});
   const [chatMode, setChatMode] = useState("normal");
   const [agentMessagesByScope, setAgentMessagesByScope] = useState(
     readAgentConversations
@@ -89,16 +123,90 @@ export default function App() {
   sessionRef.current = sessionId;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+  const accountIdRef = useRef(user?.id || null);
+  accountIdRef.current = user?.id || null;
   const chatRequestsRef = useRef(new Set());
   const agentRequestsRef = useRef(new Set());
   const agentRequestRef = useRef(0);
+  const agentHistoryRequestRef = useRef(0);
   const historyRequestRef = useRef(0);
   const historyLoadKeyRef = useRef("");
+  const preferenceSaveQueueRef = useRef(Promise.resolve());
+  const modeSyncRef = useRef({ active: false, userId: null });
+
+  useEffect(() => {
+    if (authInitializing) return;
+    const nextUserId = user?.id || null;
+    if (hydratedUserId === nextUserId) return;
+    if (
+      modeSyncRef.current.active &&
+      modeSyncRef.current.userId === nextUserId
+    ) return;
+    modeSyncRef.current = { active: true, userId: nextUserId };
+    let cancelled = false;
+    setDocuments([]);
+    setAccountSyncError("");
+    setPreferencesReadyUserId(null);
+    setAccountChatSessions({});
+    setAccountAgentSessions({});
+    setAgentMessagesByScope(nextUserId ? {} : readAgentConversations());
+    const guestDocumentId = nextUserId ? "" : read("activeDocId", "");
+    setActiveId(guestDocumentId);
+    activeIdRef.current = guestDocumentId;
+    const guestSessionId = guestDocumentId
+      ? readSessionMap()[guestDocumentId] || ""
+      : "";
+    setSessionId(guestSessionId);
+    sessionRef.current = guestSessionId;
+    setUploads([]);
+    setMessages([]);
+    historyRequestRef.current++;
+    agentRequestRef.current++;
+    historyLoadKeyRef.current = "";
+    setSending(false);
+    setHistoryLoading(false);
+    setClearing(false);
+    if (nextUserId) {
+      setTheme("dark");
+      setAppearance(createDefaultAppearanceSettings());
+      setTopK(0);
+      loadAccountPreferences(nextUserId)
+        .then((preferences) => {
+          if (cancelled) return;
+          setTheme(preferences.theme);
+          setAppearance(sanitizeAppearanceSettings(preferences.appearance));
+          setTopK(preferences.topK);
+          setPreferencesReadyUserId(nextUserId);
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setAccountSyncError(
+              error.message || "Account preferences could not be restored.",
+            );
+          }
+        })
+        .finally(() => {
+          if (!cancelled) {
+            modeSyncRef.current = { active: false, userId: null };
+            setHydratedUserId(nextUserId);
+          }
+        });
+    } else {
+      setTheme(readTheme());
+      setAppearance(readAppearanceSettings());
+      setTopK(Number(read("topK", "0")) || 0);
+      modeSyncRef.current = { active: false, userId: null };
+      setHydratedUserId(null);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [authInitializing, hydratedUserId, user?.id]);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    write("theme", theme);
-  }, [theme]);
+    if (!user && hydratedUserId === null) write("theme", theme);
+  }, [hydratedUserId, theme, user]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 760px)");
@@ -109,12 +217,44 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    writeAgentConversations(agentMessagesByScope);
-  }, [agentMessagesByScope]);
+    if (!user && hydratedUserId === null) {
+      writeAgentConversations(agentMessagesByScope);
+    }
+  }, [agentMessagesByScope, hydratedUserId, user]);
 
   useEffect(() => {
-    writeAppearanceSettings(appearance);
-  }, [appearance]);
+    if (!user && hydratedUserId === null) writeAppearanceSettings(appearance);
+  }, [appearance, hydratedUserId, user]);
+
+  useEffect(() => {
+    if (
+      !user?.id ||
+      hydratedUserId !== user.id ||
+      preferencesReadyUserId !== user.id
+    ) return;
+    let cancelled = false;
+    const userId = user.id;
+    const snapshot = { theme, appearance, topK };
+    const timer = setTimeout(() => {
+      preferenceSaveQueueRef.current = preferenceSaveQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          if (cancelled || user?.id !== userId) return;
+          await saveAccountPreferences(snapshot, userId);
+        })
+        .catch((error) => {
+          if (!cancelled) {
+            setAccountSyncError(
+              error.message || "Account preferences could not be synchronized.",
+            );
+          }
+        });
+    }, 500);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [appearance, hydratedUserId, preferencesReadyUserId, theme, topK, user?.id]);
 
   // ---- health ----
   useEffect(() => {
@@ -131,15 +271,75 @@ export default function App() {
 
   // ---- documents (poll while anything is processing) ----
   const refresh = useCallback(async () => {
+    const expectedAccountId = user?.id || null;
     try {
-      setDocuments(await api.listDocuments());
-    } catch {
-      /* health indicator already shows offline */
+      const nextDocuments = await api.listDocuments(expectedAccountId || undefined);
+      if (accountIdRef.current !== expectedAccountId) return;
+      setDocuments(nextDocuments);
+    } catch (error) {
+      if (expectedAccountId && accountIdRef.current === expectedAccountId) {
+        setAccountSyncError(
+          error.message || "Account documents could not be synchronized.",
+        );
+      }
     }
-  }, []);
+  }, [user?.id]);
   useEffect(() => {
-    refresh();
-  }, [refresh]);
+    if (
+      !authInitializing &&
+      (!user || guestModeOverride || hydratedUserId === user.id)
+    ) refresh();
+  }, [authInitializing, guestModeOverride, hydratedUserId, refresh, user?.id]);
+
+  useEffect(
+    () => subscribeGuestSessionRecovery(setGuestRecoveryRequired),
+    [],
+  );
+
+  const recoverGuestDataSession = async () => {
+    setGuestRecoveryBusy(true);
+    setGuestRecoveryError("");
+    try {
+      await recoverGuestSession();
+      await refresh();
+    } catch (error) {
+      setGuestRecoveryError(error.message || "Guest session recovery failed.");
+    } finally {
+      setGuestRecoveryBusy(false);
+    }
+  };
+  const retryAccountSynchronization = async () => {
+    if (!user?.id) return;
+    const expectedAccountId = user.id;
+    try {
+      const [nextDocuments, preferences] = await Promise.all([
+        api.listDocuments(expectedAccountId),
+        loadAccountPreferences(expectedAccountId),
+      ]);
+      if (accountIdRef.current !== expectedAccountId) return;
+      setDocuments(nextDocuments);
+      setTheme(preferences.theme);
+      setAppearance(sanitizeAppearanceSettings(preferences.appearance));
+      setTopK(preferences.topK);
+      setPreferencesReadyUserId(expectedAccountId);
+      setAccountSyncError("");
+    } catch (error) {
+      if (accountIdRef.current === expectedAccountId) {
+        setAccountSyncError(error.message || "Account synchronization failed.");
+      }
+    }
+  };
+  const retryAccountDocument = async (document) => {
+    const expectedAccountId = user?.id || null;
+    try {
+      await api.retryDocument(document.id, expectedAccountId || undefined);
+      if (accountIdRef.current === expectedAccountId) await refresh();
+    } catch (error) {
+      if (accountIdRef.current === expectedAccountId) {
+        alert(error.message || "Document processing could not be retried.");
+      }
+    }
+  };
   const anyProcessing = documents.some((d) => d.status === "processing" || d.status === "uploading");
   useEffect(() => {
     if (!anyProcessing) return;
@@ -150,12 +350,20 @@ export default function App() {
   // Drop an active id that no longer exists.
   useEffect(() => {
     if (activeId && documents.length && !documents.some((d) => d.id === activeId)) {
-      const map = readSessionMap();
-      delete map[activeId];
-      writeSessionMap(map);
+      if (user) {
+        setAccountChatSessions((previous) => {
+          const next = { ...previous };
+          delete next[activeId];
+          return next;
+        });
+      } else {
+        const map = readSessionMap();
+        delete map[activeId];
+        writeSessionMap(map);
+      }
       setActiveId("");
       activeIdRef.current = "";
-      write("activeDocId", "");
+      if (!user) write("activeDocId", "");
       setSessionId("");
       setMessages([]);
       historyRequestRef.current++;
@@ -163,16 +371,31 @@ export default function App() {
       setSending(false);
     }
     if (documents.length) {
-      const map = readSessionMap();
       const ids = new Set(documents.map((d) => d.id));
-      let changed = false;
-      Object.keys(map).forEach((id) => {
-        if (!ids.has(id)) {
-          delete map[id];
-          changed = true;
-        }
-      });
-      if (changed) writeSessionMap(map);
+      if (!user) {
+        const map = readSessionMap();
+        let changed = false;
+        Object.keys(map).forEach((id) => {
+          if (!ids.has(id)) {
+            delete map[id];
+            changed = true;
+          }
+        });
+        if (changed) writeSessionMap(map);
+      } else {
+        setAccountChatSessions((previous) =>
+          Object.fromEntries(
+            Object.entries(previous).filter(([id]) => ids.has(id)),
+          ),
+        );
+        setAccountAgentSessions((previous) =>
+          Object.fromEntries(
+            Object.entries(previous).filter(
+              ([id]) => id === GENERAL_AGENT_SCOPE || ids.has(id),
+            ),
+          ),
+        );
+      }
       setAgentMessagesByScope((previous) => {
         const next = Object.fromEntries(
           Object.entries(previous).filter(
@@ -184,7 +407,7 @@ export default function App() {
           : next;
       });
     }
-  }, [documents, activeId]);
+  }, [documents, activeId, user]);
 
   const activeDoc = documents.find((d) => d.id === activeId) || null;
   const agentScopeKey =
@@ -195,9 +418,38 @@ export default function App() {
   // Restore one persisted session per document on startup and document switching.
   useEffect(() => {
     if (!activeId || !activeDoc) return;
-    const loadKey = `${activeId}:${activeDoc.status}:${activeDoc.progress}`;
+    const loadKey = `${activeId}:${activeDoc.status}:${user ? "" : activeDoc.progress}`;
     if (historyLoadKeyRef.current === loadKey) return;
     historyLoadKeyRef.current = loadKey;
+
+    if (user) {
+      const requestId = ++historyRequestRef.current;
+      setHistoryLoading(true);
+      setMessages([]);
+      api.getAccountChatConversation(activeId, user.id).then((session) => {
+        if (requestId !== historyRequestRef.current || activeIdRef.current !== activeId) return;
+        const sid = session.session_id || newSessionId();
+        setAccountChatSessions((previous) => ({ ...previous, [activeId]: sid }));
+        setSessionId(sid);
+        sessionRef.current = sid;
+        setMessages(
+          (session.messages || []).map((message) =>
+            message.role === "assistant"
+              ? { role: "assistant", text: message.content, sources: message.sources || [] }
+              : { role: "user", text: message.content }
+          )
+        );
+      }).catch((error) => {
+        if (requestId !== historyRequestRef.current || activeIdRef.current !== activeId) return;
+        setAccountSyncError(error.message || "Account conversation could not be restored.");
+        setMessages([{ role: "notice", text: "Account conversation could not be restored. Your account data was not replaced with guest data." }]);
+      }).finally(() => {
+        if (requestId === historyRequestRef.current && activeIdRef.current === activeId) {
+          setHistoryLoading(false);
+        }
+      });
+      return;
+    }
 
     let map = readSessionMap();
     let sid = map[activeId];
@@ -245,7 +497,38 @@ export default function App() {
         setHistoryLoading(false);
       }
     });
-  }, [activeId, activeDoc]);
+  }, [activeId, activeDoc, user?.id]);
+
+  useEffect(() => {
+    if (!user?.id || hydratedUserId !== user.id || chatMode !== "agent") return;
+    const scope = activeDoc?.status === "ready" ? activeDoc.id : GENERAL_AGENT_SCOPE;
+    const documentId = scope === GENERAL_AGENT_SCOPE ? null : scope;
+    const requestId = ++agentHistoryRequestRef.current;
+    api.getAgentSession(documentId, user.id).then((session) => {
+      if (requestId !== agentHistoryRequestRef.current) return;
+      setAccountAgentSessions((previous) => {
+        const next = { ...previous };
+        if (session.session_id) next[scope] = session.session_id;
+        else delete next[scope];
+        return next;
+      });
+      setAgentMessagesByScope((previous) => ({
+        ...previous,
+        [scope]: (session.messages || []).map((message) =>
+          message.role === "assistant"
+            ? { role: "assistant", text: message.content, sources: message.sources || [] }
+            : { role: "user", text: message.content }
+        ),
+      }));
+    }).catch((error) => {
+      if (requestId === agentHistoryRequestRef.current) {
+        setAccountSyncError(error.message || "Agent conversation could not be restored.");
+      }
+    });
+    return () => {
+      agentHistoryRequestRef.current++;
+    };
+  }, [activeDoc?.id, activeDoc?.status, chatMode, hydratedUserId, user?.id]);
 
   // ---- active document switching (UC-03) ----
   const selectDocument = useCallback(
@@ -256,11 +539,17 @@ export default function App() {
       historyLoadKeyRef.current = "";
       setActiveId(doc.id);
       activeIdRef.current = doc.id;
-      write("activeDocId", doc.id);
-      const map = readSessionMap();
-      const sid = map[doc.id] || newSessionId();
-      map[doc.id] = sid;
-      writeSessionMap(map);
+      if (!user) write("activeDocId", doc.id);
+      let sid;
+      if (user) {
+        sid = accountChatSessions[doc.id] || newSessionId();
+        setAccountChatSessions((previous) => ({ ...previous, [doc.id]: sid }));
+      } else {
+        const map = readSessionMap();
+        sid = map[doc.id] || newSessionId();
+        map[doc.id] = sid;
+        writeSessionMap(map);
+      }
       setSessionId(sid);
       sessionRef.current = sid;
       setMessages([]);
@@ -268,23 +557,46 @@ export default function App() {
       setSending(false);
       setClearing(false);
     },
-    [activeId]
+    [activeId, accountChatSessions, user]
   );
 
   // ---- upload (FR-01, FR-07) ----
   const uploadFile = useCallback(
     async (file, replaceId) => {
+      const expectedAccountId = user?.id || null;
       const tempId = "up-" + Date.now() + Math.random();
-      const patch = (p) => setUploads((u) => u.map((x) => (x.id === tempId ? { ...x, ...p } : x)));
+      const patch = (p) => {
+        if (accountIdRef.current !== expectedAccountId) return;
+        setUploads((u) => u.map((x) => (x.id === tempId ? { ...x, ...p } : x)));
+      };
       setUploads((u) => [...u, { id: tempId, name: file.name, progress: 0, error: null }]);
       try {
-        const doc = await api.uploadDocument(file, (progress) => patch({ progress }));
+        const doc = await api.uploadDocument(
+          file,
+          (progress) => patch({ progress }),
+          expectedAccountId || undefined,
+        );
+        if (accountIdRef.current !== expectedAccountId) return;
         setUploads((u) => u.filter((x) => x.id !== tempId));
         if (replaceId) {
-          await api.deleteDocument(replaceId).catch(() => {});
-          const map = readSessionMap();
-          delete map[replaceId];
-          writeSessionMap(map);
+          await api.deleteDocument(replaceId, expectedAccountId || undefined).catch(() => {});
+          if (accountIdRef.current !== expectedAccountId) return;
+          if (user) {
+            setAccountChatSessions((previous) => {
+              const next = { ...previous };
+              delete next[replaceId];
+              return next;
+            });
+            setAccountAgentSessions((previous) => {
+              const next = { ...previous };
+              delete next[replaceId];
+              return next;
+            });
+          } else {
+            const map = readSessionMap();
+            delete map[replaceId];
+            writeSessionMap(map);
+          }
           setAgentMessagesByScope((previous) => {
             if (!previous[replaceId]) return previous;
             const next = { ...previous };
@@ -295,10 +607,12 @@ export default function App() {
         await refresh();
         selectDocument(doc);
       } catch (err) {
-        patch({ error: err.message });
+        if (accountIdRef.current === expectedAccountId) {
+          patch({ error: err.message });
+        }
       }
     },
-    [refresh, selectDocument]
+    [refresh, selectDocument, user]
   );
   const dismissUpload = (id) => setUploads((u) => u.filter((x) => x.id !== id));
 
@@ -306,15 +620,30 @@ export default function App() {
   const removeDocument = useCallback(
     async (doc) => {
       if (!window.confirm(`Remove “${doc.name}”? Its searchable data will be deleted.`)) return;
+      const expectedAccountId = user?.id || null;
       try {
-        await api.deleteDocument(doc.id);
+        await api.deleteDocument(doc.id, expectedAccountId || undefined);
       } catch (err) {
-        alert(err.message);
+        if (accountIdRef.current === expectedAccountId) alert(err.message);
         return;
       }
-      const map = readSessionMap();
-      delete map[doc.id];
-      writeSessionMap(map);
+      if (accountIdRef.current !== expectedAccountId) return;
+      if (user) {
+        setAccountChatSessions((previous) => {
+          const next = { ...previous };
+          delete next[doc.id];
+          return next;
+        });
+        setAccountAgentSessions((previous) => {
+          const next = { ...previous };
+          delete next[doc.id];
+          return next;
+        });
+      } else {
+        const map = readSessionMap();
+        delete map[doc.id];
+        writeSessionMap(map);
+      }
       setAgentMessagesByScope((previous) => {
         if (!previous[doc.id]) return previous;
         const next = { ...previous };
@@ -326,7 +655,7 @@ export default function App() {
         agentRequestRef.current++;
         setActiveId("");
         activeIdRef.current = "";
-        write("activeDocId", "");
+        if (!user) write("activeDocId", "");
         setSessionId("");
         sessionRef.current = "";
         setMessages([]);
@@ -334,7 +663,7 @@ export default function App() {
       }
       await refresh();
     },
-    [activeId, refresh]
+    [activeId, refresh, user]
   );
 
   // ---- chat (FR-08, FR-14, FR-15) ----
@@ -378,6 +707,10 @@ export default function App() {
         }
       };
       const isCurrentRequest = () => {
+        if (restoreFailed && !guestModeOverride && !user) {
+          return false;
+        }
+
         if (
           chatModeRef.current !== requestMode ||
           activeIdRef.current !== requestActiveId
@@ -413,10 +746,25 @@ export default function App() {
             : api.createAgentPayload(
                 question,
                 priorConversation,
-                agentDocumentId
+                agentDocumentId,
+                user ? accountAgentSessions[scopeKey] || null : null,
+                requestId
               );
-        const res = await api.sendMessage(requestMode, payload);
+        const res = await api.sendMessage(requestMode, payload, user?.id);
         if (!isCurrentRequest()) return;
+        if (user && res.session_id) {
+          if (requestMode === "normal") {
+            setAccountChatSessions((previous) => ({
+              ...previous,
+              [docId]: res.session_id,
+            }));
+          } else {
+            setAccountAgentSessions((previous) => ({
+              ...previous,
+              [scopeKey]: res.session_id,
+            }));
+          }
+        }
         updateConversation((m) => [
           ...m,
           {
@@ -436,13 +784,43 @@ export default function App() {
         if (isCurrentRequest()) setSending(false);
       }
     },
-    [activeDoc, agentMessagesByScope, chatMode, sending, topK]
+    [
+      accountAgentSessions,
+      activeDoc,
+      agentMessagesByScope,
+      chatMode,
+      sending,
+      topK,
+      user,
+    ]
   );
 
   const clearConversation = useCallback(async () => {
+    const expectedAccountId = user?.id || null;
     if (chatMode === "agent") {
       agentRequestRef.current++;
       setSending(false);
+      if (user) {
+        const agentSessionId = accountAgentSessions[agentScopeKey];
+        if (agentSessionId) {
+          setClearing(true);
+          try {
+            await api.clearAgentSession(agentSessionId, user.id);
+          } catch (error) {
+            if (accountIdRef.current !== expectedAccountId) return;
+            alert(error.message);
+            setClearing(false);
+            return;
+          }
+          if (accountIdRef.current !== expectedAccountId) return;
+          setAccountAgentSessions((previous) => {
+            const next = { ...previous };
+            delete next[agentScopeKey];
+            return next;
+          });
+          setClearing(false);
+        }
+      }
       setAgentMessagesByScope((previous) => ({
         ...previous,
         [agentScopeKey]: [],
@@ -460,28 +838,37 @@ export default function App() {
     }
     setClearing(true);
     try {
-      await api.clearSession(sid);
+      await api.clearSession(sid, user?.id);
     } catch (err) {
+      if (accountIdRef.current !== expectedAccountId) return;
       alert(err.message);
       setClearing(false);
       return;
     }
-    if (activeIdRef.current !== docId || sessionRef.current !== sid) {
+    if (
+      accountIdRef.current !== expectedAccountId ||
+      activeIdRef.current !== docId ||
+      sessionRef.current !== sid
+    ) {
       setClearing(false);
       return;
     }
     const nextSid = newSessionId();
     if (docId) {
-      const map = readSessionMap();
-      map[docId] = nextSid;
-      writeSessionMap(map);
+      if (user) {
+        setAccountChatSessions((previous) => ({ ...previous, [docId]: nextSid }));
+      } else {
+        const map = readSessionMap();
+        map[docId] = nextSid;
+        writeSessionMap(map);
+      }
     }
     setSessionId(nextSid);
     sessionRef.current = nextSid;
     setMessages([]);
     setSending(false);
     setClearing(false);
-  }, [agentScopeKey, chatMode]);
+  }, [accountAgentSessions, agentScopeKey, chatMode, user]);
 
   const changeChatMode = useCallback((mode) => {
     if ((mode === "normal" || mode === "agent") && mode !== chatMode) {
@@ -491,7 +878,7 @@ export default function App() {
 
   const updateTopK = (v) => {
     setTopK(v);
-    write("topK", String(v));
+    if (!user && hydratedUserId === null) write("topK", String(v));
   };
 
   const nextBackground = (mode) => {
@@ -570,9 +957,21 @@ export default function App() {
     setTheme((current) => current === "dark" ? "light" : "dark");
   };
 
+  if (
+    authInitializing ||
+    hydratedUserId !== (user?.id || null)
+  ) {
+    return (
+      <div className="app-startup" role="status">
+        <span className="spinner" />
+        <span>Restoring your DocuMind session…</span>
+      </div>
+    );
+  }
+
   const shared = {
     documents, activeDoc, uploads, selectDocument, uploadFile, dismissUpload, removeDocument,
-    historyLoading, clearing,
+    historyLoading, clearing, retryDocument: retryAccountDocument, isAccount: Boolean(user),
   };
 
   return (
@@ -630,8 +1029,45 @@ export default function App() {
           >
             <span aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
           </button>
+          <AccountMenu />
         </header>
         <main className="content">
+          {user && (
+            <div className="account-sync-notice" role="status">
+              Account mode is active. PDFs, chats, Agent conversations, Quiz, Coder,
+              and appearance settings use account-owned storage; ensure the documented
+              migrations and private Storage bucket have been applied. Guest browser
+              data remains unchanged.
+              {accountSyncError && (
+                <div role="alert">
+                  <p>{accountSyncError}</p>
+                  <button className="btn" type="button" onClick={retryAccountSynchronization}>
+                    Retry account synchronization
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+          {guestRecoveryRequired && (!user || guestModeOverride) && (
+            <div className="account-sync-notice" role="alert">
+              <p>
+                The server no longer recognizes this guest session. Starting a new
+                isolated session may make previous server-side PDFs and chat unavailable.
+                Browser-local data is not deleted.
+              </p>
+              <button
+                className="btn"
+                type="button"
+                disabled={guestRecoveryBusy}
+                onClick={recoverGuestDataSession}
+              >
+                {guestRecoveryBusy ? "Recovering…" : "Start a new guest session"}
+              </button>
+              {guestRecoveryError && (
+                <p className="err-text" role="alert">{guestRecoveryError}</p>
+              )}
+            </div>
+          )}
           {page === "chat" && (
             <ChatPage
               {...shared}
@@ -645,12 +1081,19 @@ export default function App() {
               onGoDocuments={() => goto("documents")}
             />
           )}
-          {page === "coder" && <CoderPage activeDocument={activeDoc} />}
-          <div className="quiz-page-host" hidden={page !== "quiz"}>
+          {page === "coder" && (
+            <CoderPage
+              key={user?.id || "guest"}
+              activeDocument={activeDoc}
+              accountId={user?.id || null}
+            />
+          )}
+          <div className="quiz-page-host" key={user?.id || "guest"} hidden={page !== "quiz"}>
             <QuizPage
               documents={documents}
               activeDoc={activeDoc}
               onSelectDocument={selectDocument}
+              accountId={user?.id || null}
             />
           </div>
           {page === "documents" && <DocumentsPage {...shared} />}

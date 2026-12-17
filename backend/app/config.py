@@ -28,6 +28,28 @@ def _int(name: str, default: int) -> int:
         return default
 
 
+def _bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    normalized = value.strip().lower()
+    if normalized in {"1", "true", "yes", "on"}:
+        return True
+    if normalized in {"0", "false", "no", "off"}:
+        return False
+    raise ValueError(f"{name} must be a boolean value.")
+
+
+def _guest_session_cookie_secure() -> bool:
+    secure = _bool("GUEST_SESSION_COOKIE_SECURE", True)
+    environment = os.environ.get("APP_ENV", "production").strip().lower()
+    if not secure and environment != "development":
+        raise ValueError(
+            "GUEST_SESSION_COOKIE_SECURE=false is allowed only when APP_ENV=development."
+        )
+    return secure
+
+
 class Settings:
     # --- Which LLM answers questions: "gemini" (free tier available) or "claude" ---
     LLM_PROVIDER: str = os.environ.get("LLM_PROVIDER", "gemini").lower()
@@ -52,6 +74,19 @@ class Settings:
     EMBEDDING_PROVIDER: str = os.environ.get("EMBEDDING_PROVIDER", "local").lower()
     VOYAGE_API_KEY: str = os.environ.get("VOYAGE_API_KEY", "")
     VOYAGE_MODEL: str = os.environ.get("VOYAGE_MODEL", "voyage-3.5")
+
+    # --- Supabase token verification (account routes only) ---
+    SUPABASE_URL: str = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    SUPABASE_JWT_ISSUER: str = os.environ.get("SUPABASE_JWT_ISSUER", "").strip()
+    SUPABASE_PUBLISHABLE_KEY: str = os.environ.get(
+        "SUPABASE_PUBLISHABLE_KEY", ""
+    ).strip()
+
+    # --- Guest session cookie ---
+    GUEST_SESSION_COOKIE_NAME: str = "documind_guest"
+    GUEST_SESSION_COOKIE_PATH: str = "/api"
+    GUEST_SESSION_COOKIE_SECURE: bool = _guest_session_cookie_secure()
+    GUEST_SESSION_IDLE_SECONDS: int = 30 * 24 * 60 * 60
 
     # --- RAG tuning ---
     CHUNK_SIZE: int = _int("CHUNK_SIZE", 1000)  # characters
@@ -87,6 +122,10 @@ class Settings:
     @property
     def chat_history_path(self) -> Path:
         return self.DATA_DIR / "chat_history.json"
+
+    @property
+    def guest_session_db_path(self) -> Path:
+        return self.DATA_DIR / "guest_sessions.sqlite3"
 
     @property
     def max_upload_bytes(self) -> int:

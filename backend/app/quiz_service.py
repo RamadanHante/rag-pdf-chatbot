@@ -1,7 +1,7 @@
 """Quiz generation for general knowledge and selected PDFs."""
 import json
 import logging
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from pydantic import ValidationError
 
@@ -310,6 +310,7 @@ def _retrieve_pdf_evidence(
     request: QuizRequest,
     document_store: DocumentStore,
     selected_document_id: str,
+    retrieve_chunks: Optional[Callable[[dict, str, int], list[dict]]] = None,
 ) -> tuple[dict, list[dict], set[int]]:
     try:
         with rag.chat_lock():
@@ -341,7 +342,8 @@ def _retrieve_pdf_evidence(
                     409,
                 )
 
-            chunks = rag.retrieve_chunks_for_document(
+            retrieval = retrieve_chunks or rag.retrieve_chunks_for_document
+            chunks = retrieval(
                 document,
                 _build_pdf_retrieval_query(request),
                 MAX_PDF_RETRIEVAL_CHUNKS,
@@ -366,6 +368,7 @@ def generate_quiz(
     *,
     selected_document_id: Optional[str] = None,
     document_store: Optional[DocumentStore] = None,
+    retrieve_chunks: Optional[Callable[[dict, str, int], list[dict]]] = None,
 ) -> QuizResponse:
     """Generate a quiz; selected PDF identity must come from application context."""
     if request.source == "general":
@@ -374,7 +377,7 @@ def generate_quiz(
         raise QuizGenerationError("Select a ready PDF before generating this quiz.", 400)
 
     document, evidence, pages = _retrieve_pdf_evidence(
-        request, document_store, selected_document_id
+        request, document_store, selected_document_id, retrieve_chunks
     )
     trusted_source = {
         "type": "selected_pdf",

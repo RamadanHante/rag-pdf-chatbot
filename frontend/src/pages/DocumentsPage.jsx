@@ -7,6 +7,7 @@ const fmtDate = (iso) => new Date(iso).toLocaleString();
 
 export default function DocumentsPage({
   documents, activeDoc, uploads, uploadFile, dismissUpload, selectDocument, removeDocument,
+  retryDocument, isAccount = false,
 }) {
   const replaceRef = useRef(null);
   const [replaceId, setReplaceId] = useState(null);
@@ -15,6 +16,11 @@ export default function DocumentsPage({
     setReplaceId(doc.id);
     replaceRef.current?.click();
   };
+  const canRetry = (doc) =>
+    isAccount &&
+    (doc.status === "failed" ||
+      ((doc.status === "processing" || doc.status === "uploading") &&
+        Date.now() - new Date(doc.updated_at || doc.uploaded_at || 0).getTime() > 10 * 60 * 1000));
 
   return (
     <div className="page">
@@ -67,6 +73,11 @@ export default function DocumentsPage({
                   {activeDoc?.id === d.id ? "Active" : "Use for chat"}
                 </button>
                 <button className="btn" onClick={() => startReplace(d)}>Replace</button>
+                {canRetry(d) && (
+                  <button className="btn" onClick={() => retryDocument(d)}>
+                    Retry processing
+                  </button>
+                )}
                 <button className="btn danger" onClick={() => removeDocument(d)}>Remove</button>
               </div>
             </li>

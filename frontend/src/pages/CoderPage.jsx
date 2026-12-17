@@ -6,13 +6,17 @@ import {
   normalizeCodeLanguage,
 } from "../coderHelpers.js";
 import {
-  createCodeProjectStorage,
   createProjectRecord,
   createProjectVersion,
+  deleteCodeProject,
+  loadActiveCodeProjectId,
+  loadCodeProjects,
   MAX_CODE_PROJECTS,
   MAX_PROJECT_NAME_LENGTH,
   MAX_PROJECT_SOURCE_LENGTH,
   MAX_PROJECT_VERSIONS,
+  saveActiveCodeProjectId,
+  saveCodeProject,
 } from "../services/codeProjectStorage.js";
 
 const LANGUAGES = [
@@ -36,8 +40,6 @@ const LANGUAGES = [
   "JSON",
   "Other",
 ];
-
-const projectStorage = createCodeProjectStorage();
 
 function projectNameFromPrompt(instructions, language) {
   const prompt = instructions.trim().replace(/\s+/g, " ");
@@ -66,7 +68,7 @@ function validCodeResponse(result, expectedLanguage) {
   );
 }
 
-export default function CoderPage({ activeDocument = null }) {
+export default function CoderPage({ activeDocument = null, accountId = null }) {
   const [projects, setProjects] = useState([]);
   const [activeProjectId, setActiveProjectId] = useState(null);
   const [loadingProjects, setLoadingProjects] = useState(true);
@@ -96,6 +98,13 @@ export default function CoderPage({ activeDocument = null }) {
   const autosaveTimersRef = useRef(new Map());
   const projectSelectionRequestRef = useRef(0);
   const hasGeneratedProjectRef = useRef(false);
+  const projectStorage = {
+    loadProjects: () => loadCodeProjects(accountId),
+    saveProject: (project) => saveCodeProject(project, accountId),
+    deleteProject: (id) => deleteCodeProject(id, accountId),
+    loadActiveProjectId: () => loadActiveCodeProjectId(accountId),
+    saveActiveProjectId: (id) => saveActiveCodeProjectId(id, accountId),
+  };
 
   const activeProject = projects.find((project) => project.id === activeProjectId) || null;
   const selectedLanguage = language === "Other" ? otherLanguage.trim() : language;
@@ -324,7 +333,7 @@ export default function CoderPage({ activeDocument = null }) {
       const result = await api.generateCode({
         instructions: instructions.trim(),
         language: selectedLanguage,
-      });
+      }, accountId);
       if (!validCodeResponse(result, selectedLanguage)) {
         throw new Error("The generator returned incomplete code. Please retry.");
       }
@@ -436,7 +445,7 @@ export default function CoderPage({ activeDocument = null }) {
         ...(useSelectedPdf && canUseSelectedPdf
           ? { document_id: activeDocument.id }
           : {}),
-      });
+      }, accountId);
       if (!validCodeResponse(result, project.language)) {
         throw new Error("The proposed revision was incomplete. Your source was not changed.");
       }

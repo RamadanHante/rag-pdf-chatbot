@@ -23,6 +23,7 @@ export function createTestServer() {
   return createServer({
     configFile: false,
     root: frontendRoot,
+    envDir: testDirectory,
     plugins: [backgroundImagesStub],
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },

@@ -21,6 +21,22 @@ def ingestion_lock():
         yield
 
 
+class _ProgressReporter:
+    def __init__(self, store: DocumentStore, doc_id: str, minimum_delta: int = 2):
+        self.store = store
+        self.doc_id = doc_id
+        self.minimum_delta = max(1, minimum_delta)
+        initial = store.get(doc_id)
+        self.last_persisted = initial["progress"] if initial else 0
+
+    def report(self, progress: int) -> None:
+        progress = max(0, min(progress, 99))
+        if progress - self.last_persisted < self.minimum_delta:
+            return
+        if self.store.update(self.doc_id, progress=progress):
+            self.last_persisted = progress
+
+
 def ingest_document(store: DocumentStore, doc_id: str) -> None:
     with ingestion_lock():
         _ingest_document(store, doc_id)
@@ -30,16 +46,32 @@ def _ingest_document(store: DocumentStore, doc_id: str) -> None:
     doc = store.get(doc_id)
     if not doc:
         return
+
+    progress_reporter = _ProgressReporter(store, doc_id)
+
     try:
         log.info("Starting ingestion for document %s", doc_id)
-        pages = extract_pages(store.pdf_path(doc_id))
-        store.update(doc_id, progress=10, pages=len(pages))
+        pages = extract_pages(
+            store.pdf_path(doc_id),
+            on_page_processed=lambda completed, total: progress_reporter.report(
+                int(15 * completed / total) if total else 0
+            ),
+        )
+        store.update(doc_id, progress=15, pages=len(pages))
         log.info("Extracted %s pages from document %s", len(pages), doc_id)
 
-        chunks = chunk_pages(pages, settings.CHUNK_SIZE, settings.CHUNK_OVERLAP)
+        chunks = chunk_pages(
+            pages,
+            settings.CHUNK_SIZE,
+            settings.CHUNK_OVERLAP,
+            on_page_chunked=lambda completed, total: progress_reporter.report(
+                15 + int(10 * completed / total) if total else 15
+            ),
+        )
         del pages
         if not chunks:
             raise PdfProcessingError("No readable text was found in this PDF.")
+        progress_reporter.report(25)
         log.info("Created %s chunks for document %s", len(chunks), doc_id)
 
         for i in range(0, len(chunks), BATCH):
@@ -52,7 +84,10 @@ def _ingest_document(store: DocumentStore, doc_id: str) -> None:
             vectorstore.add_chunks(
                 doc["collection"], doc_id, doc["name"], batch_chunks, vectors
             )
-            store.update(doc_id, progress=10 + int(80 * min(i + BATCH, len(chunks)) / len(chunks)))
+            completed_chunks = min(i + BATCH, len(chunks))
+            progress_reporter.report(
+                25 + int(74 * completed_chunks / len(chunks))
+            )
             del batch_chunks, batch_texts, vectors
 
         # Document may have been removed while processing.

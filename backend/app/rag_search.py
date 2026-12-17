@@ -23,6 +23,9 @@ MAX_CHARS_PER_RESULT = 1200
 _selected_document_id: ContextVar[Optional[str]] = ContextVar(
     "agent_selected_document_id", default=None
 )
+_account_searcher: ContextVar[Optional[Callable[[str, str], str]]] = ContextVar(
+    "agent_account_searcher", default=None
+)
 
 
 class RagSearchInput(BaseModel):
@@ -38,6 +41,17 @@ def selected_document_scope(document_id: Optional[str]) -> Iterator[None]:
         yield
     finally:
         _selected_document_id.reset(token)
+
+
+@contextmanager
+def account_document_search_scope(
+    searcher: Optional[Callable[[str, str], str]],
+) -> Iterator[None]:
+    token: Token = _account_searcher.set(searcher)
+    try:
+        yield
+    finally:
+        _account_searcher.reset(token)
 
 
 def get_selected_document_id() -> Optional[str]:
@@ -85,6 +99,10 @@ def _search_selected_document(
     document_id: str,
     query: str,
 ) -> str:
+    account_searcher = _account_searcher.get()
+    if account_searcher is not None:
+        return account_searcher(document_id, query)
+
     with rag.chat_lock():
         store = document_store_provider()
         doc = store.get(document_id)

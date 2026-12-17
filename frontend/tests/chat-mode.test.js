@@ -13,8 +13,52 @@ Object.defineProperty(globalThis, "localStorage", {
 
 try {
   const api = await server.ssrLoadModule("/src/api.js");
+  const { createGuestSessionGuard } = await server.ssrLoadModule(
+    "/src/guestApiSession.js",
+  );
   const { default: App } = await server.ssrLoadModule("/src/App.jsx");
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");
+  let protectedBootstrapCalls = 0;
+  const accountGuard = createGuestSessionGuard({
+    supabaseConfigured: true,
+    supabaseClientProvider: async () => ({
+      auth: {
+        async getSession() {
+          return { data: { session: { user: { id: "account-1" } } }, error: null };
+        },
+      },
+    }),
+    fetchImpl: async () => {
+      protectedBootstrapCalls += 1;
+      return { ok: true };
+    },
+  });
+  await assert.rejects(
+    accountGuard(),
+    /Account data is not available yet/,
+  );
+  assert.equal(protectedBootstrapCalls, 0);
+
+  const unavailableAuthGuard = createGuestSessionGuard({
+    supabaseConfigured: true,
+    supabaseClientProvider: async () => ({
+      auth: {
+        async getSession() {
+          return { data: { session: null }, error: new Error("storage unavailable") };
+        },
+      },
+    }),
+    fetchImpl: async () => {
+      protectedBootstrapCalls += 1;
+      return { ok: true };
+    },
+  });
+  await assert.rejects(
+    unavailableAuthGuard(),
+    /Could not verify your account session/,
+  );
+  assert.equal(protectedBootstrapCalls, 0);
+
   const requests = [];
   globalThis.fetch = async (url, options) => {
     requests.push({ url, options });
@@ -29,8 +73,12 @@ try {
     top_k: 4,
   };
   await api.sendMessage("normal", normalPayload);
-  assert.equal(requests[0].url, "/api/chat");
-  assert.deepEqual(JSON.parse(requests[0].options.body), normalPayload);
+  assert.equal(requests[0].url, "/api/guest/session");
+  assert.equal(requests[0].options.method, "POST");
+  assert.equal(requests[0].options.credentials, "include");
+  assert.equal(requests[1].url, "/api/chat");
+  assert.equal(requests[1].options.credentials, "include");
+  assert.deepEqual(JSON.parse(requests[1].options.body), normalPayload);
 
   const priorMessages = [
     { role: "notice", text: "not history" },
@@ -59,8 +107,8 @@ try {
   assert.equal("message" in agentPayload, false);
 
   await api.sendMessage("agent", agentPayload);
-  assert.equal(requests[1].url, "/api/agent");
-  assert.deepEqual(JSON.parse(requests[1].options.body), agentPayload);
+  assert.equal(requests[2].url, "/api/agent");
+  assert.deepEqual(JSON.parse(requests[2].options.body), agentPayload);
 
   const generalPayload = api.createAgentPayload("What is Python?", []);
   assert.deepEqual(generalPayload, { question: "What is Python?", history: [] });

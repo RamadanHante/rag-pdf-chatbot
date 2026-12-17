@@ -69,6 +69,19 @@ Chat history stores ordered user messages, assistant messages, and assistant sou
 
 Open **Quiz** in the sidebar to generate a 1–10 question quiz from a general topic or a ready PDF. Choose single-choice, True/False or multiple-select questions, and select immediate or end-of-quiz feedback. Generated quizzes, answers, feedback, scores and the active quiz are saved in this browser's IndexedDB, so you can return to them after navigating away or refreshing. Quiz history is separate from chat history and can be deleted from the Quiz page.
 
+## Optional account sign-in and synchronization
+
+DocuMind remains usable as a guest. To enable Supabase email signup/login, copy `frontend/.env.example` to `frontend/.env.local` and set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` from your Supabase project's API settings, then restart the frontend or rebuild the app. The public anon/publishable key is intended for frontend use; never put a service-role key in frontend variables.
+
+Signed-in accounts use Supabase Auth and user-scoped RLS requests for private PDFs, extracted chunks, conversations, preferences, Quiz/Coder records, and import-job status. Account documents and chunks are stored in Supabase, not Render's temporary filesystem or Chroma. Guest files and sessions remain in the existing guest namespace; signing in never auto-imports, overwrites, or deletes guest data. Guest Quiz and Coder records can be explicitly previewed and selected for import. PDF imports require the user to re-upload the original PDF; legacy guest server files are never claimed by ID. Chat import is explicitly unavailable because the existing guest history is not available as a verifiable portable bundle.
+
+Before deploying account storage, review and apply these migrations in order through the project's normal migration workflow (do not run them automatically from the app):
+
+1. `supabase/migrations/20261217000000_account_data.sql`
+2. `supabase/migrations/20261218000000_account_processing_upgrade.sql`
+
+They define the owner-scoped tables and RLS policies, durable PDF/chunk storage metadata, conversation and preference fields, and the private `account-pdfs` bucket with owner-folder policies. The migrations and Storage policies have **not** been applied or verified against a live Supabase project. Confirm both migrations complete successfully and verify authenticated-user Storage upload/download/delete and cross-account denial before enabling production account data. Never use a service-role key for ordinary user requests.
+
 ## Configuration (`backend/.env`)
 
 | Variable | Purpose |
@@ -83,6 +96,17 @@ Open **Quiz** in the sidebar to generate a 1–10 question quiz from a general t
 | `CHUNK_SIZE`, `CHUNK_OVERLAP`, `TOP_K` | RAG tuning |
 | `MAX_UPLOAD_MB` | PDF size limit (default 25) |
 | `DATA_DIR` | Where PDFs and the index are stored (default `backend/data`) |
+| `SUPABASE_URL` | Supabase project URL used for token verification and user-scoped REST/Storage access |
+| `SUPABASE_JWT_ISSUER` | Optional expected issuer; defaults to `<SUPABASE_URL>/auth/v1` |
+| `SUPABASE_PUBLISHABLE_KEY` | Public key used for user-scoped Supabase calls and legacy HS256 validation through Supabase Auth |
+| `VITE_SUPABASE_URL` | Frontend build-time Supabase project URL |
+| `VITE_SUPABASE_ANON_KEY` | Frontend build-time public anon/publishable key; never a service-role key |
+| `APP_ENV` | Defaults to `production`; set to `development` for the local insecure-cookie override |
+| `GUEST_SESSION_COOKIE_SECURE` | Set to `false` only for local HTTP development; defaults to `true` |
+
+Asymmetric Supabase signing keys are checked against the project's JWKS endpoint. Legacy HS256 tokens are validated by the Supabase Auth user endpoint; the signing secret is never configured in DocuMind. The account identity route returns only the verified account ID. Guest sessions use an HttpOnly, host-only cookie with a 30-day inactivity lifetime. For local HTTP development, set both `APP_ENV=development` and `GUEST_SESSION_COOKIE_SECURE=false`; insecure cookies are rejected in other environments. Invalid boolean values also fail during startup. The cookie is scoped to `/api` so account endpoints can reject mixed account/guest credentials. Cookie-authenticated unsafe methods require an exact configured `Origin`; CORS and SameSite are not treated as the CSRF control.
+
+Account document processing writes progress as extraction, chunking, and embedding work completes. A processing attempt ID fences stale background workers; interrupted jobs become retryable after ten minutes without progress. Account retrieval verifies document ownership and searches only the matching persisted account chunks. Render Free's filesystem remains ephemeral for guest records and data; account PDFs, chunks, chats, and preferences use Supabase and survive Render restarts.
 
 If you change the embedding provider, documents indexed earlier must be removed and re-uploaded (the app tells you).
 
@@ -102,6 +126,7 @@ backend/app/
   storage.py       document registry (JSON)  config.py  env settings
 backend/tests/     unit tests (python -m unittest discover -s tests)
 frontend/src/      App.jsx, api.js, pages/, components/
+supabase/          reviewed SQL migrations for account-owned tables and private Storage
 ```
 
 ## Not in MVP
@@ -114,7 +139,7 @@ Repository: https://github.com/RamadanHante/rag-pdf-chatbot
 
 ## Production deployment
 
-The included `render.yaml` describes a single Render web service that builds the Vite frontend, installs the Python dependencies, and serves the built React application together with the FastAPI API.
+The included `render.yaml` describes a single Render web service that builds the Vite frontend, installs the Python dependencies, and serves the built React application together with the FastAPI API. The Render dashboard must configure `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` for the backend and `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the frontend build. These are names only; supply values from Supabase without placing credentials in source control. `SUPABASE_JWT_ISSUER` is optional and defaults to `<SUPABASE_URL>/auth/v1`. Keep the current same-origin Render deployment; no service-role key or paid infrastructure is required.
 
 ```text
 Build: cd frontend && npm ci && npm run build && cd ../backend && pip install -r requirements.txt

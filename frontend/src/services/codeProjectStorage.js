@@ -1,3 +1,9 @@
+import {
+  getAccountUserId,
+  getOptionalAccountClient,
+  throwIfSupabaseError,
+} from "./accountData.js";
+
 const DATABASE_NAME = "documind-code-projects";
 const DATABASE_VERSION = 1;
 const PROJECT_STORE = "projects";
@@ -237,9 +243,218 @@ export function createCodeProjectStorage(indexedDBProvider = () => globalThis.in
 
 const codeProjectStorage = createCodeProjectStorage();
 
-export const loadCodeProjects = () => codeProjectStorage.loadProjects();
-export const saveCodeProject = (project) => codeProjectStorage.saveProject(project);
-export const deleteCodeProject = (id) => codeProjectStorage.deleteProject(id);
-export const loadActiveCodeProjectId = () => codeProjectStorage.loadActiveProjectId();
-export const saveActiveCodeProjectId = (id) =>
-  codeProjectStorage.saveActiveProjectId(id);
+export async function loadCodeProjects(expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return codeProjectStorage.loadProjects();
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before projects could be loaded.");
+  }
+  const [{ data: projects, error: projectError }, { data: versions, error: versionError }] =
+    await Promise.all([
+      client
+        .from("account_coder_projects")
+        .select("id,payload,created_at,updated_at")
+        .eq("owner_id", ownerId)
+        .order("updated_at", { ascending: false }),
+      client
+        .from("account_coder_versions")
+        .select("id,project_id,code,language,label,created_at")
+        .eq("owner_id", ownerId)
+        .order("created_at", { ascending: true }),
+    ]);
+  throwIfSupabaseError(projectError || versionError, "load code projects");
+  const versionsByProject = new Map();
+  for (const version of versions || []) {
+    const projectVersions = versionsByProject.get(version.project_id) || [];
+    projectVersions.push({
+      id: version.id,
+      code: version.code,
+      language: version.language,
+      label: version.label,
+      createdAt: version.created_at,
+    });
+    versionsByProject.set(version.project_id, projectVersions);
+  }
+  return (projects || []).map(({ id, payload }) => ({
+    ...payload,
+    id,
+    versions: versionsByProject.get(id) || [],
+  }));
+}
+
+export function loadGuestCodeProjects() {
+  return codeProjectStorage.loadProjects();
+}
+
+export async function saveCodeProject(project, expectedUserId) {
+  const record = validateProject(project);
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return codeProjectStorage.saveProject(record);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before the project could be imported.");
+  }
+
+  const [
+    { data: existingProjects, error: projectsError },
+    { data: existingVersions, error: versionsError },
+  ] = await Promise.all([
+    client
+      .from("account_coder_projects")
+      .select("id,payload")
+      .eq("owner_id", ownerId),
+    client
+      .from("account_coder_versions")
+      .select("id,project_id,code,language,label,created_at")
+      .eq("owner_id", ownerId),
+  ]);
+  throwIfSupabaseError(projectsError || versionsError, "check code project storage");
+  const existingProjectIds = new Set((existingProjects || []).map(({ id }) => id));
+  const isNewProject = !existingProjectIds.has(record.id);
+  if (isNewProject && existingProjectIds.size >= MAX_CODE_PROJECTS) {
+    throw new Error("The project limit was reached. Delete a project before adding another.");
+  }
+
+  const versionsByProject = new Map();
+  for (const version of existingVersions || []) {
+    const projectVersions = versionsByProject.get(version.project_id) || [];
+    projectVersions.push(version);
+    versionsByProject.set(version.project_id, projectVersions);
+  }
+
+  const { versions, ...projectPayload } = record;
+  const previousVersions = versionsByProject.get(record.id) || [];
+  const nextStorageLength = (existingProjects || []).reduce((total, item) => {
+    if (item.id === record.id) return total;
+    return (
+      total +
+      JSON.stringify({
+        ...item.payload,
+        id: item.id,
+        versions: versionsByProject.get(item.id) || [],
+      }).length
+    );
+  }, 0) + JSON.stringify(record).length;
+  if (nextStorageLength > MAX_CODE_PROJECT_STORAGE_LENGTH) {
+    throw new Error("Code project storage is full. Remove old versions or projects.");
+  }
+
+  const { error: projectError } = await client.from("account_coder_projects").upsert(
+    {
+      id: record.id,
+      owner_id: ownerId,
+      payload: projectPayload,
+      created_at: record.createdAt,
+      updated_at: record.updatedAt,
+    },
+    { onConflict: "id,owner_id" },
+  );
+  throwIfSupabaseError(projectError, "save code project");
+
+  if (versions.length) {
+    const { error: versionError } = await client.from("account_coder_versions").upsert(
+      versions.map((version) => ({
+        id: version.id,
+        owner_id: ownerId,
+        project_id: record.id,
+        code: version.code,
+        language: version.language,
+        label: version.label,
+        created_at: version.createdAt,
+      })),
+      { onConflict: "id,owner_id,project_id" },
+    );
+    throwIfSupabaseError(versionError, "save code project versions");
+  }
+
+  const currentIds = new Set(versions.map((version) => version.id));
+  for (const version of previousVersions || []) {
+    if (currentIds.has(version.id)) continue;
+    const { error } = await client
+      .from("account_coder_versions")
+      .delete()
+      .eq("project_id", record.id)
+      .eq("id", version.id)
+      .eq("owner_id", ownerId);
+    throwIfSupabaseError(error, "remove an old code project version");
+  }
+}
+
+export async function deleteCodeProject(id, expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return codeProjectStorage.deleteProject(id);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before the project could be deleted.");
+  }
+  const { error } = await client
+    .from("account_coder_projects")
+    .delete()
+    .eq("id", id)
+    .eq("owner_id", ownerId);
+  throwIfSupabaseError(error, "delete code project");
+}
+
+export async function loadActiveCodeProjectId(expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return codeProjectStorage.loadActiveProjectId();
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before project selection could be loaded.");
+  }
+  const { data, error } = await client
+    .from("account_preferences")
+    .select("preferences")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+  throwIfSupabaseError(error, "load account preferences");
+  const id = data?.preferences?.activeCodeProjectId;
+  return typeof id === "string" ? id : null;
+}
+
+export async function saveActiveCodeProjectId(id, expectedUserId) {
+  const client = await getOptionalAccountClient();
+  if (!client) {
+    if (expectedUserId) throw new Error("The signed-in account is unavailable.");
+    return codeProjectStorage.saveActiveProjectId(id);
+  }
+  const ownerId = await getAccountUserId(client);
+  if (expectedUserId && ownerId !== expectedUserId) {
+    throw new Error("The signed-in account changed before project selection could be saved.");
+  }
+  const { data, error: readError } = await client
+    .from("account_preferences")
+    .select("preferences")
+    .eq("owner_id", ownerId)
+    .maybeSingle();
+  throwIfSupabaseError(readError, "load account preferences");
+  const updates = {
+    preferences: { ...(data?.preferences || {}), activeCodeProjectId: id },
+    updated_at: new Date().toISOString(),
+  };
+  if (data) {
+    const { error } = await client
+      .from("account_preferences")
+      .update(updates)
+      .eq("owner_id", ownerId);
+    throwIfSupabaseError(error, "save code project selection");
+  } else {
+    const { error } = await client
+      .from("account_preferences")
+      .insert({ owner_id: ownerId, ...updates });
+    throwIfSupabaseError(error, "save code project selection");
+  }
+}

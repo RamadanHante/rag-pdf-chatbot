@@ -14,7 +14,7 @@ import httpx
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from api_test_helpers import guest_test_client as TestClient
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.tools import tool
@@ -1172,6 +1172,15 @@ class RagSearchToolTests(unittest.TestCase):
         self.previous_chat_store = routes.chat_store
         self.addCleanup(self._restore_stores)
         routes.init_store()
+        self.guest_context = routes.GuestDataContext(
+            session_id="a" * 32,
+            document_store=routes.store,
+            chat_store=routes.chat_store,
+            collection_name="test_guest_collection",
+        )
+        context_scope = routes._guest_context_scope(self.guest_context)
+        context_scope.__enter__()
+        self.addCleanup(context_scope.__exit__, None, None, None)
         self.document = self._create_document("Selected manual.pdf")
         self.tool = agent_registry.get("rag_search")
         self.assertIsNotNone(self.tool)
@@ -1236,6 +1245,7 @@ class RagSearchToolTests(unittest.TestCase):
         ]
         with (
             patch("app.rag.retrieve_chunks_for_document", return_value=chunks) as retrieve,
+            routes._guest_context_scope(self.guest_context),
             selected_document_scope(self.document["id"]),
         ):
             result = asyncio.run(self.tool.ainvoke({"query": "  course requirements  "}))
@@ -1254,6 +1264,7 @@ class RagSearchToolTests(unittest.TestCase):
     def test_tool_reports_empty_retrieval_clearly(self):
         with (
             patch("app.rag.retrieve_chunks_for_document", return_value=[]),
+            routes._guest_context_scope(self.guest_context),
             selected_document_scope(self.document["id"]),
         ):
             result = asyncio.run(self.tool.ainvoke({"query": "unrelated subject"}))
@@ -1269,6 +1280,7 @@ class RagSearchToolTests(unittest.TestCase):
                 "app.rag.retrieve_chunks_for_document",
                 side_effect=RuntimeError("private vector store details"),
             ),
+            routes._guest_context_scope(self.guest_context),
             selected_document_scope(self.document["id"]),
         ):
             failed_result = asyncio.run(self.tool.ainvoke({"query": "search"}))
@@ -1286,6 +1298,7 @@ class RagSearchToolTests(unittest.TestCase):
         another_document = self._create_document("Other manual.pdf")
         with (
             patch("app.rag.retrieve_chunks_for_document") as retrieve,
+            routes._guest_context_scope(self.guest_context),
             selected_document_scope(self.document["id"]),
         ):
             result = asyncio.run(
@@ -1315,7 +1328,10 @@ class RagSearchToolTests(unittest.TestCase):
                 invoke(another_document["id"]),
             )
 
-        with patch("app.rag.retrieve_chunks_for_document", side_effect=retrieve):
+        with (
+            patch("app.rag.retrieve_chunks_for_document", side_effect=retrieve),
+            routes._guest_context_scope(self.guest_context),
+        ):
             results = asyncio.run(invoke_both())
 
         self.assertCountEqual(

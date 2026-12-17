@@ -9,7 +9,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI
-from fastapi.testclient import TestClient
+from api_test_helpers import guest_test_client as TestClient
 
 from app import routes
 from app.config import settings
@@ -84,7 +84,7 @@ class QuizRouteTests(unittest.TestCase):
 
         app = FastAPI()
         app.include_router(routes.router)
-        self.client = TestClient(app)
+        self.client = TestClient(app, document_store=self.store)
 
     def _restore_store(self):
         routes.store = self.previous_store

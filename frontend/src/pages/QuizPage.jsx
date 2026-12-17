@@ -21,7 +21,12 @@ function quizOptionLabel(record) {
   return `${record.title}${timestamp}`;
 }
 
-export default function QuizPage({ documents = [], activeDoc, onSelectDocument }) {
+export default function QuizPage({
+  documents = [],
+  activeDoc,
+  onSelectDocument,
+  accountId = null,
+}) {
   const [quizzes, setQuizzes] = useState([]);
   const [activeQuizId, setActiveQuizId] = useState(null);
   const [libraryLoading, setLibraryLoading] = useState(true);
@@ -46,8 +51,8 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
     const restoreLibrary = async () => {
       try {
         const [records, savedActiveId] = await Promise.all([
-          loadQuizzes(),
-          loadActiveQuizId(),
+          loadQuizzes(accountId),
+          loadActiveQuizId(accountId),
         ]);
         if (cancelled) return;
         const restoredQuizzes = Array.isArray(records) ? records : [];
@@ -60,7 +65,7 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
         setActiveQuizId(restoredActiveId);
         setSettingsCollapsed(Boolean(restoredActiveId));
         if (restoredActiveId !== savedActiveId) {
-          saveActiveQuizId(restoredActiveId).catch(() => {
+          saveActiveQuizId(restoredActiveId, accountId).catch(() => {
             if (!cancelled) setStorageWarning(STORAGE_WARNING);
           });
         }
@@ -76,7 +81,7 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
       cancelled = true;
       mountedRef.current = false;
     };
-  }, [replaceQuizzes]);
+  }, [accountId, replaceQuizzes]);
 
   const activeQuiz = quizzes.find((record) => record.id === activeQuizId) || null;
 
@@ -98,7 +103,11 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
     setQuizError("");
     setSettingsCollapsed(true);
     try {
-      const quiz = await api.sendQuiz(request.payload, request.selectedDocumentId);
+      const quiz = await api.sendQuiz(
+        request.payload,
+        request.selectedDocumentId,
+        accountId,
+      );
       const record = createQuizRecord({
         quiz,
         topic: request.payload.topic,
@@ -110,8 +119,8 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
 
       let storageFailed = false;
       try {
-        await saveQuiz(record);
-        await saveActiveQuizId(record.id);
+        await saveQuiz(record, accountId);
+        await saveActiveQuizId(record.id, accountId);
       } catch {
         storageFailed = true;
       }
@@ -133,7 +142,7 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
       loadingRef.current = false;
       if (mountedRef.current) setQuizLoading(false);
     }
-  }, [activeDoc, replaceQuizzes]);
+  }, [accountId, activeDoc, replaceQuizzes]);
 
   const generateQuiz = useCallback((payload, feedbackMode) => {
     const selectedDocumentId =
@@ -155,14 +164,14 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
     setActiveQuizId(id);
     setSettingsCollapsed(Boolean(id));
     setQuizError("");
-    saveActiveQuizId(id).catch(() => setStorageWarning(STORAGE_WARNING));
+    saveActiveQuizId(id, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
   };
 
   const startNewQuiz = () => {
     setActiveQuizId(null);
     setSettingsCollapsed(false);
     setQuizError("");
-    saveActiveQuizId(null).catch(() => setStorageWarning(STORAGE_WARNING));
+    saveActiveQuizId(null, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
   };
 
   const handleQuizStateChange = useCallback((id, state) => {
@@ -172,15 +181,15 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
     replaceQuizzes(
       quizzesRef.current.map((record) => (record.id === id ? updated : record)),
     );
-    saveQuiz(updated).catch(() => {
+    saveQuiz(updated, accountId).catch(() => {
       if (mountedRef.current) setStorageWarning(STORAGE_WARNING);
     });
-  }, [replaceQuizzes]);
+  }, [accountId, replaceQuizzes]);
 
   const removeActiveQuiz = async () => {
     if (!activeQuiz) return;
     try {
-      await deleteQuiz(activeQuiz.id);
+      await deleteQuiz(activeQuiz.id, accountId);
     } catch {
       setStorageWarning(STORAGE_WARNING);
       return;
@@ -192,7 +201,7 @@ export default function QuizPage({ documents = [], activeDoc, onSelectDocument }
     setActiveQuizId(nextActiveId);
     setSettingsCollapsed(Boolean(nextActiveId));
     setQuizError("");
-    saveActiveQuizId(nextActiveId).catch(() => setStorageWarning(STORAGE_WARNING));
+    saveActiveQuizId(nextActiveId, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
   };
 
   return (

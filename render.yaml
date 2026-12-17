@@ -17,5 +17,17 @@ services:
         value: local
       - key: CORS_ORIGINS
         value: https://rag-pdf-chatbot.onrender.com
+      - key: APP_ENV
+        value: production
+      - key: GUEST_SESSION_COOKIE_SECURE
+        value: "true"
       - key: GEMINI_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: VITE_SUPABASE_URL
+        sync: false
+      - key: VITE_SUPABASE_ANON_KEY
         sync: false

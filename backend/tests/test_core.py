@@ -29,9 +29,10 @@ from app.storage import (  # noqa: E402
     SessionCleared,
     SessionDocumentMismatch,
 )
+from app.guest_data import GuestDataContext  # noqa: E402
 from app import rag, routes  # noqa: E402
 from app.config import settings  # noqa: E402
-from app.ingestion import ingest_document  # noqa: E402
+from app.ingestion import _ProgressReporter, ingest_document  # noqa: E402
 from app.llm import LLMError  # noqa: E402
 from app.pdf_processing import PdfProcessingError, extract_pages  # noqa: E402
 
@@ -65,6 +66,53 @@ class ChunkingTests(unittest.TestCase):
         chunks = chunk_pages([(3, "hello world " * 50), (7, "other page " * 50)], 100, 20)
         self.assertEqual({c["page"] for c in chunks}, {3, 7})
         self.assertEqual([c["chunk_index"] for c in chunks], list(range(len(chunks))))
+
+    def test_chunk_preparation_reports_each_completed_page(self):
+        reported = []
+        chunks = chunk_pages(
+            [(1, "hello world " * 20), (2, "second page " * 20)],
+            100,
+            20,
+            on_page_chunked=lambda completed, total: reported.append((completed, total)),
+        )
+        self.assertGreater(len(chunks), 0)
+        self.assertEqual(reported, [(1, 2), (2, 2)])
+
+    def test_page_extraction_reports_each_processed_page(self):
+        class FakePage:
+            def __init__(self, text):
+                self.text = text
+
+            def extract_text(self):
+                return self.text
+
+        class FakeReader:
+            is_encrypted = False
+            pages = [
+                FakePage("Readable page text " * 10),
+                FakePage("More readable text " * 10),
+                FakePage("Final readable text " * 10),
+                FakePage("Another readable page " * 10),
+            ]
+
+        reported = []
+        with patch("app.pdf_processing.PdfReader", return_value=FakeReader()):
+            pages = extract_pages(
+                Path("fake.pdf"),
+                on_page_processed=lambda completed, total: reported.append((completed, total)),
+            )
+
+        self.assertEqual(len(pages), 4)
+        self.assertEqual(reported, [(1, 4), (2, 4), (3, 4), (4, 4)])
+
+    def test_empty_pdf_has_no_pages_error(self):
+        class EmptyReader:
+            is_encrypted = False
+            pages = []
+
+        with patch("app.pdf_processing.PdfReader", return_value=EmptyReader()):
+            with self.assertRaisesRegex(PdfProcessingError, "no pages"):
+                extract_pages(Path("empty.pdf"))
 
 
 class StoreTests(unittest.TestCase):
@@ -102,6 +150,43 @@ class StoreTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 store.delete(doc["id"])
         self.assertIsNotNone(store.get(doc["id"]))
+
+    def test_progress_updates_are_monotonic_and_bounded(self):
+        path = Path(tempfile.mkdtemp()) / "docs.json"
+        store = DocumentStore(path)
+        doc = store.create("book.pdf", 10, "local", "collection")
+
+        store.update(doc["id"], progress=15)
+        store.update(doc["id"], progress=5)
+        store.update(doc["id"], progress=150)
+
+        updated = store.get(doc["id"])
+        self.assertEqual(updated["progress"], 100)
+
+    def test_identical_progress_update_does_not_write_registry(self):
+        path = Path(tempfile.mkdtemp()) / "docs.json"
+        store = DocumentStore(path)
+        doc = store.create("book.pdf", 10, "local", "collection")
+
+        with patch.object(store, "_save", wraps=store._save) as save:
+            store.update(doc["id"], progress=15)
+            write_count_after_change = save.call_count
+            store.update(doc["id"], progress=15)
+
+        self.assertEqual(save.call_count, write_count_after_change)
+
+    def test_intermediate_progress_is_throttled_but_threshold_is_persisted(self):
+        path = Path(tempfile.mkdtemp()) / "docs.json"
+        store = DocumentStore(path)
+        doc = store.create("book.pdf", 10, "local", "collection")
+        reporter = _ProgressReporter(store, doc["id"], minimum_delta=2)
+
+        reporter.report(1)
+        reporter.report(2)
+        reporter.report(3)
+
+        updated = store.get(doc["id"])
+        self.assertEqual(updated["progress"], 2)
 
 
 class GeminiRetryTests(unittest.TestCase):
@@ -197,6 +282,12 @@ class UploadReliabilityTests(unittest.TestCase):
         self.data_patch.start()
         self.addCleanup(self.data_patch.stop)
         routes.init_store()
+        self.guest_context = GuestDataContext(
+            session_id="a" * 32,
+            document_store=routes.store,
+            chat_store=routes.chat_store,
+            collection_name="test_guest_collection",
+        )
 
     def test_interrupted_upload_rolls_back_record_and_partial_file(self):
         class InterruptedUpload:
@@ -212,7 +303,13 @@ class UploadReliabilityTests(unittest.TestCase):
                 raise OSError("connection interrupted")
 
         with self.assertRaises(HTTPException) as caught:
-            asyncio.run(routes.upload_document(BackgroundTasks(), InterruptedUpload()))
+            asyncio.run(
+                routes.upload_document(
+                    BackgroundTasks(),
+                    InterruptedUpload(),
+                    self.guest_context,
+                )
+            )
         self.assertEqual(caught.exception.status_code, 500)
         self.assertEqual(routes.store.list(), [])
         self.assertEqual(list(settings.pdf_dir.iterdir()), [])
@@ -233,6 +330,7 @@ class UploadReliabilityTests(unittest.TestCase):
                     routes.upload_document(
                         backgrounds[index],
                         UploadFile(filename=f"doc-{index}.pdf", file=io.BytesIO(payload)),
+                        self.guest_context,
                     )
                     for index, payload in enumerate(payloads)
                 ]
@@ -266,6 +364,8 @@ class UploadReliabilityTests(unittest.TestCase):
         self.assertEqual(statuses["doc-0.pdf"], "ready")
         self.assertEqual(statuses["doc-1.pdf"], "ready")
         self.assertEqual(statuses["doc-2.pdf"], FAILED)
+        failed_doc = next(doc for doc in routes.store.list() if doc["name"] == "doc-2.pdf")
+        self.assertNotEqual(failed_doc["progress"], 100)
         self.assertEqual(add_chunks.call_count, 2)
         self.assertTrue(all(routes.store.pdf_path(doc["id"]).is_file() for doc in documents))
         self.assertTrue(
@@ -352,6 +452,71 @@ class UploadReliabilityTests(unittest.TestCase):
         self.assertTrue(all(chunk["page"] == 4 for chunk in stored_chunks))
         self.assertEqual(routes.store.get(doc["id"])["status"], READY)
 
+    def test_ingestion_progress_is_monotonic_across_all_stages(self):
+        from app.storage import READY
+
+        doc = routes.store.create("progress.pdf", 10, "local", "collection")
+        routes.store.pdf_path(doc["id"]).write_bytes(b"%PDF-1.4")
+
+        def fake_extract(_path, on_page_processed=None):
+            if on_page_processed is not None:
+                for completed in range(1, 4):
+                    on_page_processed(completed, 3)
+            return [(1, "First " * 30), (2, "Second " * 30), (3, "Third " * 30)]
+
+        def fake_chunk(pages, _size, _overlap, on_page_chunked=None):
+            chunks = []
+            for completed, (page_number, text) in enumerate(pages, start=1):
+                chunks.append({"text": text, "page": page_number, "chunk_index": len(chunks)})
+                if on_page_chunked is not None:
+                    on_page_chunked(completed, len(pages))
+            return chunks
+
+        with (
+            patch("app.ingestion.extract_pages", side_effect=fake_extract),
+            patch("app.ingestion.chunk_pages", side_effect=fake_chunk),
+            patch("app.ingestion.BATCH", 1),
+            patch(
+                "app.ingestion.embed_documents",
+                side_effect=lambda batch: [[0.1] for _ in batch],
+            ),
+            patch("app.ingestion.vectorstore.add_chunks"),
+            patch.object(routes.store, "update", wraps=routes.store.update) as update,
+        ):
+            ingest_document(routes.store, doc["id"])
+
+        progress_values = [
+            call.kwargs["progress"]
+            for call in update.call_args_list
+            if "progress" in call.kwargs
+        ]
+        self.assertTrue(progress_values)
+        self.assertEqual(progress_values, sorted(progress_values))
+        self.assertEqual(progress_values[-1], 100)
+        self.assertTrue(all(0 <= progress <= 100 for progress in progress_values))
+        stored = routes.store.get(doc["id"])
+        self.assertEqual(stored["status"], READY)
+        self.assertEqual(stored["progress"], 100)
+
+    def test_vector_indexing_failure_never_reaches_ready_or_100(self):
+        doc = routes.store.create("index-failure.pdf", 10, "local", "collection")
+        routes.store.pdf_path(doc["id"]).write_bytes(b"%PDF-1.4")
+
+        with (
+            patch(
+                "app.ingestion.extract_pages",
+                return_value=[(1, "Document content " * 20)],
+            ),
+            patch("app.ingestion.embed_documents", return_value=[[0.1]]),
+            patch("app.ingestion.vectorstore.add_chunks", side_effect=RuntimeError("index write failed")),
+            patch("app.ingestion.vectorstore.delete_document"),
+        ):
+            ingest_document(routes.store, doc["id"])
+
+        stored = routes.store.get(doc["id"])
+        self.assertEqual(stored["status"], FAILED)
+        self.assertNotEqual(stored["progress"], 100)
+
     def test_ingestion_failure_removes_already_persisted_batches(self):
         from app.embeddings import EmbeddingError
 
@@ -375,6 +540,7 @@ class UploadReliabilityTests(unittest.TestCase):
         self.assertEqual(add_chunks.call_count, 1)
         delete_document.assert_called_once_with("collection", doc["id"])
         self.assertEqual(routes.store.get(doc["id"])["status"], FAILED)
+        self.assertNotEqual(routes.store.get(doc["id"])["progress"], 100)
 
 
 class ChatStoreTests(unittest.TestCase):
@@ -489,9 +655,15 @@ class ChatStoreTests(unittest.TestCase):
         chat_path = Path(tempfile.mkdtemp()) / "chat.json"
         routes.chat_store = rag.init_chat_store(chat_path)
         routes.chat_store.append_pair("session-1", "doc-1", "Question", "Answer", [])
+        context = GuestDataContext(
+            session_id="a" * 32,
+            document_store=DocumentStore(Path(tempfile.mkdtemp()) / "docs.json"),
+            chat_store=routes.chat_store,
+            collection_name="test_guest_collection",
+        )
         with patch.object(routes.chat_store, "_save", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                routes.clear_session("session-1")
+                routes.clear_session("session-1", context)
 
 
 class RagChatTests(unittest.TestCase):
@@ -582,8 +754,14 @@ class RagChatTests(unittest.TestCase):
         data_dir = Path(tempfile.mkdtemp())
         routes.chat_store = ChatStore(data_dir / "chat.json")
         routes.chat_store.append_pair("session-1", "doc-1", "Question", "Answer", [])
+        context = GuestDataContext(
+            session_id="a" * 32,
+            document_store=DocumentStore(data_dir / "docs.json"),
+            chat_store=routes.chat_store,
+            collection_name="test_guest_collection",
+        )
         with self.assertRaises(HTTPException) as caught:
-            routes.get_session_history("session-1", "doc-2")
+            routes.get_session_history("session-1", "doc-2", context)
         self.assertEqual(caught.exception.status_code, 409)
 
 

@@ -1,6 +1,6 @@
 """PDF text extraction with page information (FR-03)."""
 from pathlib import Path
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
 
 from pypdf import PdfReader
 from pypdf.errors import PyPdfError
@@ -12,7 +12,14 @@ class PdfProcessingError(Exception):
     """Raised with a beginner-friendly message (FR-21, NFR-08)."""
 
 
-def extract_pages(path: Path) -> List[Tuple[int, str]]:
+class _ProgressCallbackError(Exception):
+    pass
+
+
+def extract_pages(
+    path: Path,
+    on_page_processed: Optional[Callable[[int, int], None]] = None,
+) -> List[Tuple[int, str]]:
     try:
         reader = PdfReader(str(path))
         if reader.is_encrypted:
@@ -32,6 +39,13 @@ def extract_pages(path: Path) -> List[Tuple[int, str]]:
             except Exception:
                 text = ""
             pages.append((index, text.strip()))
+            if on_page_processed is not None:
+                try:
+                    on_page_processed(index, total)
+                except Exception as exc:
+                    raise _ProgressCallbackError(str(exc)) from exc
+    except _ProgressCallbackError:
+        raise
     except PdfProcessingError:
         raise
     except (PyPdfError, ValueError, OSError, KeyError, TypeError):
