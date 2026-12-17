@@ -1,4 +1,8 @@
-export function createAuthService(client, configurationError = "") {
+export function createAuthService(
+  client,
+  configurationError = "",
+  clearLocalSession = () => {},
+) {
   let snapshot = {
     configured: Boolean(client),
     initializing: Boolean(client),
@@ -104,10 +108,27 @@ export function createAuthService(client, configurationError = "") {
       requireClient();
       publish({ busy: true, error: "", restoreFailed: false });
       try {
-        const result = await client.auth.signOut();
-        if (result.error) throw result.error;
+        let result = null;
+        let remoteSignOutFailed = false;
+        try {
+          result = await client.auth.signOut();
+          remoteSignOutFailed = Boolean(result?.error);
+        } catch {
+          remoteSignOutFailed = true;
+        }
+
+        let cleanupError = null;
+        try {
+          clearLocalSession();
+        } catch (error) {
+          cleanupError = error;
+        }
         setSession(null);
-        return result.data;
+        if (cleanupError) throw cleanupError;
+        return {
+          data: result?.data ?? null,
+          remoteSignOutFailed,
+        };
       } finally {
         publish({ busy: false });
       }

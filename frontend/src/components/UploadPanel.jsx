@@ -39,7 +39,24 @@ export default function UploadPanel({ uploads, onUpload, onDismiss, compact }) {
               {u.error} <button className="link" onClick={() => onDismiss(u.id)}>Dismiss</button>
             </div>
           ) : (
-            <div className="progress"><div style={{ width: `${u.progress}%` }} /><span>Uploading {u.progress}%</span></div>
+            <div
+              className={`progress${typeof u.progress === "number" ? "" : " indeterminate"}`}
+              role="progressbar"
+              aria-label={`Uploading ${u.name}`}
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={typeof u.progress === "number" ? u.progress : undefined}
+              aria-valuetext={typeof u.progress === "number" ? undefined : "Upload progress unavailable"}
+            >
+              <div
+                style={{
+                  width: typeof u.progress === "number" ? `${u.progress}%` : "35%",
+                }}
+              />
+              <span>
+                {typeof u.progress === "number" ? `Uploading ${u.progress}%` : "Uploading…"}
+              </span>
+            </div>
           )}
         </div>
       ))}

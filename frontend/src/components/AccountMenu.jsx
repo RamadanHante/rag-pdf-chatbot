@@ -2,6 +2,12 @@ import { useState } from "react";
 import { useAuth } from "../auth/AuthContext.jsx";
 import GuestDataImport from "./GuestDataImport.jsx";
 
+export function getLogoutMessage(result) {
+  return result?.remoteSignOutFailed
+    ? "You have been signed out on this device, but the authentication service could not confirm server-side sign-out. Your guest data remains on this device."
+    : "You have been signed out. Your guest data remains on this device.";
+}
+
 export default function AccountMenu() {
   const {
     busy,
@@ -56,8 +62,8 @@ export default function AccountMenu() {
     setError("");
     setMessage("");
     try {
-      await signOut();
-      setMessage("You have been signed out. Your guest data remains on this device.");
+      const result = await signOut();
+      setMessage(getLogoutMessage(result));
     } catch (authError) {
       setError(
         authError instanceof Error

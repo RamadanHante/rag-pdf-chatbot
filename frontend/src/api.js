@@ -211,6 +211,7 @@ export const createAgentPayload = (
   documentId = null,
   sessionId = null,
   requestId = null,
+  accountMode = false,
 ) => ({
   question,
   history: messages
@@ -224,7 +225,7 @@ export const createAgentPayload = (
     .map(({ role, text }) => ({ role, content: text })),
   ...(documentId ? { document_id: documentId } : {}),
   ...(sessionId ? { session_id: sessionId } : {}),
-  ...(requestId ? { request_id: requestId } : {}),
+  ...(accountMode && requestId ? { request_id: requestId } : {}),
 });
 
 function createRequestUuid() {
@@ -273,16 +274,62 @@ export async function uploadDocument(file, onProgress, expectedAccountId) {
     await ensureGuestSession();
   }
   const uploadKey = accountSession ? await accountUploadKey(file) : null;
+
+  if (accountSession) {
+    const form = new FormData();
+    form.append("file", file);
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 300000);
+    let response;
+    try {
+      response = await fetch(`${API_BASE_URL}/account/documents`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accountSession.access_token}`,
+          "Idempotency-Key": uploadKey.key,
+        },
+        body: form,
+        credentials: "omit",
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error?.name === "AbortError") {
+        throw new Error("The upload timed out before it was confirmed. Check the document list before retrying.");
+      }
+      throw new Error("The upload connection was interrupted. Check your connection and try again.");
+    } finally {
+      clearTimeout(timeout);
+    }
+
+    const data = await response.json().catch(() => null);
+    if (!response.ok) {
+      markGuestSessionUnavailable(response.status, data?.detail, false);
+      throw new Error(
+        typeof data?.detail === "string"
+          ? data.detail
+          : `Upload failed (error ${response.status}).`,
+      );
+    }
+    if (!data || typeof data.id !== "string") {
+      throw new Error("The server returned an invalid upload response. Check the document list before retrying.");
+    }
+    if (uploadKey.storageKey) {
+      try {
+        localStorage.removeItem(uploadKey.storageKey);
+      } catch {
+        // Keep the key so the confirmed upload can be retried idempotently.
+      }
+    }
+    onProgress?.(100);
+    return data;
+  }
+
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
 
-    xhr.open("POST", `${API_BASE_URL}${accountSession ? "/account/documents" : "/documents"}`);
-    xhr.withCredentials = !accountSession;
+    xhr.open("POST", `${API_BASE_URL}/documents`);
+    xhr.withCredentials = true;
     xhr.timeout = 300000;
-    if (accountSession) {
-      xhr.setRequestHeader("Authorization", `Bearer ${accountSession.access_token}`);
-      xhr.setRequestHeader("Idempotency-Key", uploadKey.key);
-    }
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {
@@ -322,11 +369,11 @@ export async function uploadDocument(file, onProgress, expectedAccountId) {
         markGuestSessionUnavailable(
           xhr.status,
           data?.detail,
-          !accountSession,
+          true,
         );
         reject(
           new Error(
-            typeof data.detail === "string"
+            typeof data?.detail === "string"
               ? data.detail
               : `Upload failed (error ${xhr.status}).`
           )

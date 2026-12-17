@@ -570,7 +570,15 @@ export default function App() {
         if (accountIdRef.current !== expectedAccountId) return;
         setUploads((u) => u.map((x) => (x.id === tempId ? { ...x, ...p } : x)));
       };
-      setUploads((u) => [...u, { id: tempId, name: file.name, progress: 0, error: null }]);
+      setUploads((u) => [
+        ...u,
+        {
+          id: tempId,
+          name: file.name,
+          progress: expectedAccountId ? null : 0,
+          error: null,
+        },
+      ]);
       try {
         const doc = await api.uploadDocument(
           file,
@@ -749,7 +757,8 @@ export default function App() {
                 priorConversation,
                 agentDocumentId,
                 user ? accountAgentSessions[scopeKey] || null : null,
-                requestId
+                requestId,
+                Boolean(user)
               );
         const res = await api.sendMessage(requestMode, payload, user?.id);
         if (!isCurrentRequest()) return;

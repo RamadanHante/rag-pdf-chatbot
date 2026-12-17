@@ -12,6 +12,7 @@ import {
   setExplicitGuestMode,
 } from "./selectedMode.js";
 import {
+  clearStoredSupabaseSession,
   getSupabaseClient,
   isSupabaseConfigured,
   supabaseConfigurationError,
@@ -36,6 +37,25 @@ const GUEST_AUTH = {
 
 const AuthContext = createContext(GUEST_AUTH);
 
+export async function signOutToGuestMode({
+  signOut,
+  setGuestModeOverride,
+  setSnapshot,
+}) {
+  setExplicitGuestMode(true);
+  setGuestModeOverride(true);
+  try {
+    return await signOut();
+  } finally {
+    setSnapshot((current) => ({
+      ...current,
+      user: null,
+      restoreFailed: false,
+      error: "",
+    }));
+  }
+}
+
 export function AuthProvider({ children }) {
   const serviceRef = useRef(null);
   const [snapshot, setSnapshot] = useState({
@@ -57,7 +77,11 @@ export function AuthProvider({ children }) {
       try {
         const client = await getSupabaseClient();
         if (!active) return;
-        service = createAuthService(client, supabaseConfigurationError);
+        service = createAuthService(
+          client,
+          supabaseConfigurationError,
+          clearStoredSupabaseSession,
+        );
         serviceRef.current = service;
         setSnapshot(service.getSnapshot());
         unsubscribe = service.subscribe((nextSnapshot) => {
@@ -115,6 +139,13 @@ export function AuthProvider({ children }) {
     }
     return result;
   };
+  const signOut = async (...args) => {
+    return signOutToGuestMode({
+      signOut: () => invoke("signOut", ...args),
+      setGuestModeOverride,
+      setSnapshot,
+    });
+  };
 
   const value = {
     ...snapshot,
@@ -132,7 +163,7 @@ export function AuthProvider({ children }) {
     },
     signIn,
     signUp,
-    signOut: (...args) => invoke("signOut", ...args),
+    signOut,
   };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

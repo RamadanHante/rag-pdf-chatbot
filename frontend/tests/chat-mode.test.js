@@ -4,8 +4,14 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { createTestServer } from "./createTestServer.js";
 
 const server = await createTestServer();
+let accountServer = null;
 const originalFetch = globalThis.fetch;
 const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+const originalXMLHttpRequest = Object.getOwnPropertyDescriptor(
+  globalThis,
+  "XMLHttpRequest",
+);
 Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
   value: { getItem: () => null, setItem() {} },
@@ -21,6 +27,9 @@ try {
   const { resolveApiBaseUrl } = await server.ssrLoadModule("/src/config.js");
   const { default: App } = await server.ssrLoadModule("/src/App.jsx");
   const { default: ChatPage } = await server.ssrLoadModule("/src/pages/ChatPage.jsx");
+  const { default: UploadPanel } = await server.ssrLoadModule(
+    "/src/components/UploadPanel.jsx",
+  );
   assert.equal(
     resolveApiBaseUrl({
       production: true,
@@ -130,6 +139,7 @@ try {
   assert.equal(requests[1].url, "/api/chat");
   assert.equal(requests[1].options.credentials, "include");
   assert.deepEqual(JSON.parse(requests[1].options.body), normalPayload);
+  assert.equal(requests[1].options.headers.Authorization, undefined);
 
   const priorMessages = [
     { role: "notice", text: "not history" },
@@ -160,9 +170,27 @@ try {
   await api.sendMessage("agent", agentPayload);
   assert.equal(requests[2].url, "/api/agent");
   assert.deepEqual(JSON.parse(requests[2].options.body), agentPayload);
+  assert.equal(requests[2].options.headers.Authorization, undefined);
 
   const generalPayload = api.createAgentPayload("What is Python?", []);
   assert.deepEqual(generalPayload, { question: "What is Python?", history: [] });
+  const guestAgentPayloadWithRequestId = api.createAgentPayload(
+    "Explain this document simply",
+    [],
+    null,
+    null,
+    "request-guest",
+  );
+  assert.equal("request_id" in guestAgentPayloadWithRequestId, false);
+  const accountAgentPayload = api.createAgentPayload(
+    "Explain this document simply",
+    [],
+    null,
+    null,
+    "request-account",
+    true,
+  );
+  assert.equal(accountAgentPayload.request_id, "request-account");
 
   globalThis.fetch = async () => ({
     ok: false,
@@ -256,6 +284,135 @@ try {
   );
   assert.equal(recoveryEvents.at(-1), true);
 
+  const previousGuestFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return { ok: true, json: async () => ({}) };
+  };
+  let guestUploadRequest;
+  globalThis.XMLHttpRequest = class {
+    constructor() {
+      this.upload = {};
+      this.headers = {};
+      guestUploadRequest = this;
+    }
+
+    open(method, url) {
+      this.method = method;
+      this.url = url;
+    }
+
+    setRequestHeader(name, value) {
+      this.headers[name] = value;
+    }
+
+    send() {
+      this.upload.onprogress({ lengthComputable: true, loaded: 40, total: 100 });
+      this.upload.onprogress({ lengthComputable: true, loaded: 100, total: 100 });
+      this.status = 200;
+      this.responseText = JSON.stringify({ id: "guest-document" });
+      this.onload();
+    }
+  };
+  const guestUploadProgress = [];
+  const guestUploadFile = new Blob(["pdf"], { type: "application/pdf" });
+  Object.defineProperties(guestUploadFile, {
+    name: { value: "guest.pdf" },
+    lastModified: { value: 1 },
+  });
+  const guestUpload = await api.uploadDocument(
+    guestUploadFile,
+    (progress) => guestUploadProgress.push(progress),
+  );
+  assert.equal(guestUpload.id, "guest-document");
+  assert.equal(guestUploadRequest.method, "POST");
+  assert.equal(guestUploadRequest.url, "/api/documents");
+  assert.equal(guestUploadRequest.withCredentials, true);
+  assert.equal(guestUploadRequest.headers.Authorization, undefined);
+  assert.deepEqual(guestUploadProgress, [40, 100]);
+  globalThis.fetch = previousGuestFetch;
+
+  const mockSupabaseModuleId = "\0documind-test-supabase-client";
+  accountServer = await createTestServer({
+    plugins: [{
+      name: "test-account-auth-client",
+      enforce: "pre",
+      resolveId(source, importer) {
+        if (
+          source === "./auth/supabaseClient.js" &&
+          importer?.endsWith("/src/api.js")
+        ) {
+          return mockSupabaseModuleId;
+        }
+      },
+      load(id) {
+        if (id === mockSupabaseModuleId) {
+          return [
+            "export const isSupabaseConfigured = true;",
+            "export async function getSupabaseClient() { return globalThis.__testSupabaseClient; }",
+          ].join("\n");
+        }
+      },
+    }],
+  });
+  const accountApi = await accountServer.ssrLoadModule("/src/api.js");
+  const accountMode = await accountServer.ssrLoadModule("/src/auth/selectedMode.js");
+  accountMode.setExplicitGuestMode(false);
+  globalThis.__testSupabaseClient = {
+    auth: {
+      async getSession() {
+        return {
+          data: {
+            session: {
+              access_token: "account-token",
+              user: { id: "account-1" },
+            },
+          },
+          error: null,
+        };
+      },
+    },
+  };
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { location: { origin: "http://localhost:5173" } },
+  });
+  const previousAccountFetch = globalThis.fetch;
+  const accountRequests = [];
+  globalThis.fetch = async (url, options) => {
+    accountRequests.push({ url, options });
+    return {
+      ok: true,
+      json: async () => ({ id: "document-1", answer: "Account response" }),
+    };
+  };
+  await accountApi.sendAgent({ question: "Explain this document simply", history: [] }, "account-1");
+  assert.equal(accountRequests[0].url, "/api/account/agent");
+  assert.equal(accountRequests[0].options.credentials, "omit");
+  assert.equal(accountRequests[0].options.headers.Authorization, "Bearer account-token");
+  assert.equal(accountRequests[0].options.headers.Cookie, undefined);
+
+  const uploadFile = new Blob(["pdf"], { type: "application/pdf" });
+  Object.defineProperties(uploadFile, {
+    name: { value: "document.pdf" },
+    lastModified: { value: 1 },
+  });
+  const uploadProgress = [];
+  const uploaded = await accountApi.uploadDocument(
+    uploadFile,
+    (progress) => uploadProgress.push(progress),
+    "account-1",
+  );
+  assert.equal(uploaded.id, "document-1");
+  assert.equal(accountRequests[1].url, "/api/account/documents");
+  assert.equal(accountRequests[1].options.credentials, "omit");
+  assert.equal(accountRequests[1].options.headers.Authorization, "Bearer account-token");
+  assert.equal(accountRequests[1].options.headers.Cookie, undefined);
+  assert.deepEqual(uploadProgress, [100]);
+  globalThis.fetch = previousAccountFetch;
+  delete globalThis.__testSupabaseClient;
+  accountMode.setExplicitGuestMode(false);
+
   for (const detail of [
     "The guest session identity is invalid.",
     "The guest session is unavailable or expired.",
@@ -345,6 +502,29 @@ try {
   assert.match(loadingHtml, /Agent request failed/);
   assert.match(loadingHtml, /Try again/);
 
+  const accountUploadHtml = renderToStaticMarkup(
+    React.createElement(UploadPanel, {
+      uploads: [{ id: "account-upload", name: "account.pdf", progress: null }],
+      onUpload() {},
+      onDismiss() {},
+    }),
+  );
+  assert.match(accountUploadHtml, /class="progress indeterminate"/);
+  assert.match(accountUploadHtml, /aria-valuetext="Upload progress unavailable"/);
+  assert.match(accountUploadHtml, />Uploading…<\/span>/);
+  assert.doesNotMatch(accountUploadHtml, /aria-valuenow=/);
+
+  const guestUploadHtml = renderToStaticMarkup(
+    React.createElement(UploadPanel, {
+      uploads: [{ id: "guest-upload", name: "guest.pdf", progress: 37 }],
+      onUpload() {},
+      onDismiss() {},
+    }),
+  );
+  assert.match(guestUploadHtml, /aria-valuenow="37"/);
+  assert.match(guestUploadHtml, />Uploading 37%<\/span>/);
+  assert.doesNotMatch(guestUploadHtml, /progress indeterminate/);
+
   console.log("Chat mode API routing, payload, response, loading, and error checks passed.");
 } finally {
   globalThis.fetch = originalFetch;
@@ -353,5 +533,17 @@ try {
   } else {
     delete globalThis.localStorage;
   }
+  if (originalWindow) {
+    Object.defineProperty(globalThis, "window", originalWindow);
+  } else {
+    delete globalThis.window;
+  }
+  if (originalXMLHttpRequest) {
+    Object.defineProperty(globalThis, "XMLHttpRequest", originalXMLHttpRequest);
+  } else {
+    delete globalThis.XMLHttpRequest;
+  }
+  delete globalThis.__testSupabaseClient;
+  await accountServer?.close();
   await server.close();
 }

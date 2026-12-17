@@ -28,6 +28,15 @@ if (url && anonKey) {
 
 export const isSupabaseConfigured = validUrl && Boolean(anonKey);
 export const supabaseConfigurationError = configurationError;
+const storageKey = validUrl
+  ? `sb-${new URL(url).hostname.split(".")[0]}-auth-token`
+  : "";
+
+export function clearSupabaseSessionKeys(storage, key) {
+  storage.removeItem(key);
+  storage.removeItem(`${key}-code-verifier`);
+  storage.removeItem(`${key}-user`);
+}
 
 export function getSupabaseClient() {
   if (!isSupabaseConfigured) return Promise.resolve(null);
@@ -39,6 +48,7 @@ export function getSupabaseClient() {
             autoRefreshToken: true,
             detectSessionInUrl: true,
             persistSession: true,
+            storageKey,
           },
         }),
       )
@@ -52,4 +62,13 @@ export function getSupabaseClient() {
       });
   }
   return clientPromise;
+}
+
+export function clearStoredSupabaseSession() {
+  if (!storageKey || typeof window === "undefined") return;
+  try {
+    clearSupabaseSessionKeys(window.localStorage, storageKey);
+  } catch {
+    throw new Error("Could not clear the saved account session from this browser.");
+  }
 }

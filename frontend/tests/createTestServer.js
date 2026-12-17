@@ -19,12 +19,12 @@ const backgroundImagesStub = {
   },
 };
 
-export function createTestServer() {
+export function createTestServer({ plugins = [] } = {}) {
   return createServer({
     configFile: false,
     root: frontendRoot,
     envDir: testDirectory,
-    plugins: [backgroundImagesStub],
+    plugins: [backgroundImagesStub, ...plugins],
     esbuild: { jsx: "automatic" },
     optimizeDeps: { noDiscovery: true, include: [], entries: [] },
     server: { middlewareMode: true },
