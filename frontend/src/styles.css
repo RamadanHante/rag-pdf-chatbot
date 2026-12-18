@@ -336,7 +336,7 @@ button { cursor: pointer; }
   border-radius: 18px;
   overflow: hidden;
   background-color: var(--bg);
-  background-image: url("/images/LightMode/documind-light-background3.jpg");
+  background-image: url("/images/LightMode/documind-light-background3.webp");
   background-position: center;
   background-size: cover;
   background-repeat: no-repeat;
@@ -528,6 +528,39 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
 .kv td { padding: 12px 4px; border-bottom: 1px solid var(--border); font-size: 13px; }
 .kv tr:last-child td { border-bottom: 0; }
 .kv td:first-child { color: var(--muted); width: 38%; }
+
+.about-page { max-width: 980px; }
+.about-hero { margin-bottom: 24px; }
+.about-hero h1 { margin-top: 5px; }
+.about-section { margin-bottom: 18px; }
+.about-section > p { line-height: 1.7; }
+.about-section > p:last-of-type { margin-bottom: 0; }
+.about-steps { display: grid; gap: 12px; margin: 18px 0 0; padding-left: 24px; }
+.about-steps li { padding-left: 4px; line-height: 1.65; }
+.about-features {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin: 14px 0 18px;
+  padding: 0;
+  list-style: none;
+}
+.about-features .card { padding: 16px; line-height: 1.6; }
+.about-features strong { color: var(--text); }
+.about-table-wrap { overflow-x: auto; }
+.about-table { width: 100%; border-collapse: collapse; text-align: left; }
+.about-table th,
+.about-table td { padding: 13px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.about-table th { color: var(--muted); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; }
+.about-table td:first-child { width: 40%; font-weight: 650; }
+.about-table tbody tr:last-child td { border-bottom: 0; }
+.about-developer { align-self: flex-start; width: min(100%, 580px); margin: 0 0 22px; }
+.about-contact { display: grid; gap: 12px; margin: 16px 0 0; }
+.about-contact div { display: grid; grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
+.about-contact dt { color: var(--muted); font-size: 13px; }
+.about-contact dd { min-width: 0; margin: 0; overflow-wrap: anywhere; font-size: 14px; }
+.about-contact a { color: var(--primary); }
+.about-tagline { padding: 8px 0 12px; color: var(--muted); font-size: 14px; line-height: 1.6; }
 
 .btn {
   min-height: 38px;
