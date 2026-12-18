@@ -1,5 +1,7 @@
 # RAG PDF Chatbot (SRS v1.1 MVP)
 
+TO see the project click   https://rag-pdf-chatbot-owj7.onrender.com
+
 Upload a text-based PDF, ask questions, and get answers grounded in its contents with page references.
 
 - **Frontend:** React + Vite, Classic Sidebar layout (Chat / Quiz / Documents / Settings / About)
