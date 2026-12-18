@@ -251,6 +251,10 @@ class GuestSessionRouteTests(unittest.TestCase):
 
         self.assertEqual(denied.status_code, 401)
         self.assertEqual(recovered.status_code, 200)
+        self.assertEqual(
+            recovered.json(),
+            {"active": True, "previous_session_unavailable": True},
+        )
         self.assertNotEqual(self.client.cookies.get(cookie_name), expired_token)
 
     def test_recovery_keeps_a_valid_session(self):
@@ -261,8 +265,28 @@ class GuestSessionRouteTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertEqual(
+            response.json(),
+            {"active": True, "previous_session_unavailable": False},
+        )
+        self.assertEqual(
             self.client.cookies.get(settings.GUEST_SESSION_COOKIE_NAME), token
         )
+
+    def test_recovery_does_not_delete_previous_guest_files(self):
+        guest_data = Path(self.temp_dir.name) / "guest_data" / "unavailable"
+        guest_data.mkdir(parents=True)
+        previous_pdf = guest_data / "previous.pdf"
+        previous_pdf.write_bytes(b"existing guest PDF")
+        self.client.cookies.set(
+            settings.GUEST_SESSION_COOKIE_NAME,
+            "A" * 43,
+            path=settings.GUEST_SESSION_COOKIE_PATH,
+        )
+
+        response = self.client.post("/api/guest/session/recover")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(previous_pdf.read_bytes(), b"existing guest PDF")
 
     def test_logout_revokes_session_and_expires_cookie(self):
         self.client.post("/api/guest/session")

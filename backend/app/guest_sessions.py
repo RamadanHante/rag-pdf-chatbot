@@ -269,11 +269,14 @@ def recover_guest_session(request: Request, response: Response):
     token = request.cookies.get(settings.GUEST_SESSION_COOKIE_NAME)
     if token and get_guest_session_store().validate_and_refresh(token):
         _set_cookie(response, token)
-        return {"active": True}
+        return {"active": True, "previous_session_unavailable": False}
 
     issued = get_guest_session_store().create()
     _set_cookie(response, issued.token)
-    return {"active": True}
+    return {
+        "active": True,
+        "previous_session_unavailable": bool(token),
+    }
 
 
 @router.delete("/session")

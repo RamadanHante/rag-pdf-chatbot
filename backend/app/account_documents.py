@@ -385,6 +385,7 @@ def retrieve_account_chunks(
             (
                 similarity,
                 {
+                    "source": document["name"],
                     "text": row.get("content", ""),
                     "page": row.get("page"),
                     "chunk_index": row.get("chunk_index"),

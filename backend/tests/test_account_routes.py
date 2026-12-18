@@ -2,14 +2,14 @@ import sys
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from app import account_routes
+from app import account_documents, account_routes, llm
 from app.auth import AccountPrincipal, require_account
 from app.quiz_models import QuizResponse
 
@@ -40,6 +40,73 @@ class AccountRouteTests(unittest.TestCase):
                 json={"instructions": "create a page", "language": "HTML"},
             ).status_code,
             401,
+        )
+
+    def test_account_normal_chat_uses_account_document_retrieval(self):
+        user_id = str(uuid.uuid4())
+        document_id = str(uuid.uuid4())
+        conversation_id = str(uuid.uuid4())
+        document = {
+            "id": document_id,
+            "name": "account.pdf",
+            "status": "ready",
+            "embedding_provider": account_documents.settings.EMBEDDING_PROVIDER,
+            "processing_attempt_id": str(uuid.uuid4()),
+        }
+        data = MagicMock()
+        data.get_document.return_value = document
+        data.find_conversation.return_value = {
+            "id": conversation_id,
+            "mode": "normal",
+            "document_id": document_id,
+        }
+        data.messages_for_request.return_value = []
+        data.list_messages.return_value = []
+        data.list_chunks.return_value = [
+            {
+                "page": 1,
+                "content": "Account PDF text",
+                "embedding": [1.0, 0.0],
+                "chunk_index": 0,
+            }
+        ]
+        data.save_message.side_effect = lambda _conversation, _request, _role, content, sources=None: {
+            "content": content,
+            "sources": sources or [],
+        }
+        self.app.dependency_overrides[require_account] = lambda: AccountPrincipal(
+            user_id=user_id,
+            access_token="account-token",
+        )
+
+        def generate_with_real_prompt(question, chunks, history):
+            llm._build_user_message(question, chunks)
+            return "Account answer"
+
+        with (
+            patch.object(account_routes, "_data", return_value=data),
+            patch.object(account_documents, "embed_query", return_value=[1.0, 0.0]),
+            patch.object(
+                account_routes,
+                "generate_answer",
+                side_effect=generate_with_real_prompt,
+            ) as generate,
+        ):
+            response = self.client.post(
+                "/api/account/chat",
+                json={
+                    "document_id": document_id,
+                    "question": "Summarize",
+                },
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["answer"], "Account answer")
+        self.assertEqual(response.json()["session_id"], conversation_id)
+        generate.assert_called_once()
+        self.assertEqual(
+            generate.call_args.args[1][0]["source"],
+            "account.pdf",
         )
 
     def test_general_quiz_uses_existing_generator_and_pdf_quiz_requires_selection(self):

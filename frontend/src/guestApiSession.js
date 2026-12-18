@@ -6,6 +6,9 @@ const recoveryListeners = new Set();
 const GUEST_SESSION_AUTH_ERROR =
   /guest session.*\b(?:required|missing|invalid|unavailable|expired)\b|\b(?:missing|invalid|expired)\b.*guest session/i;
 let recoveryRequired = false;
+let recoveryPromise = null;
+let previousSessionUnavailable = false;
+const recoveryNoticeListeners = new Set();
 
 export function createGuestSessionGuard({
   supabaseConfigured = isSupabaseConfigured,
@@ -96,6 +99,17 @@ export function subscribeGuestSessionRecovery(listener) {
   return () => recoveryListeners.delete(listener);
 }
 
+export function subscribeGuestSessionRecoveryNotice(listener) {
+  recoveryNoticeListeners.add(listener);
+  listener(previousSessionUnavailable);
+  return () => recoveryNoticeListeners.delete(listener);
+}
+
+function setPreviousSessionUnavailable(unavailable) {
+  previousSessionUnavailable = unavailable;
+  recoveryNoticeListeners.forEach((listener) => listener(unavailable));
+}
+
 export function markGuestSessionUnavailable(
   status,
   message,
@@ -114,27 +128,39 @@ export function markGuestSessionUnavailable(
 }
 
 export async function recoverGuestSession() {
-  let response;
+  if (!recoveryPromise) {
+    recoveryPromise = (async () => {
+      let response;
+      try {
+        response = await globalThis.fetch(`${API_BASE_URL}/guest/session/recover`, {
+          method: "POST",
+          credentials: "include",
+        });
+      } catch {
+        throw new Error("Could not reach the server to recover the guest session.");
+      }
+      if (!response.ok) {
+        throw new Error(`Guest session recovery failed (error ${response.status}).`);
+      }
+      let data;
+      try {
+        data = await response.json();
+      } catch {
+        throw new Error("The server returned an invalid guest recovery response.");
+      }
+      if (data?.active !== true) {
+        throw new Error("The server did not confirm guest session recovery.");
+      }
+      setPreviousSessionUnavailable(data.previous_session_unavailable !== false);
+      setRecoveryRequired(false);
+      return data;
+    })();
+  }
+
+  const pendingRecovery = recoveryPromise;
   try {
-    response = await globalThis.fetch(`${API_BASE_URL}/guest/session/recover`, {
-      method: "POST",
-      credentials: "include",
-    });
-  } catch {
-    throw new Error("Could not reach the server to recover the guest session.");
+    return await pendingRecovery;
+  } finally {
+    if (recoveryPromise === pendingRecovery) recoveryPromise = null;
   }
-  if (!response.ok) {
-    throw new Error(`Guest session recovery failed (error ${response.status}).`);
-  }
-  let data;
-  try {
-    data = await response.json();
-  } catch {
-    throw new Error("The server returned an invalid guest recovery response.");
-  }
-  if (data?.active !== true) {
-    throw new Error("The server did not confirm guest session recovery.");
-  }
-  setRecoveryRequired(false);
-  return data;
 }

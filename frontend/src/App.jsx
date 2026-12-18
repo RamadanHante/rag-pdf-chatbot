@@ -11,6 +11,7 @@ import AccountMenu from "./components/AccountMenu.jsx";
 import { useAuth } from "./auth/AuthContext.jsx";
 import {
   recoverGuestSession,
+  subscribeGuestSessionRecoveryNotice,
   subscribeGuestSessionRecovery,
 } from "./guestApiSession.js";
 import * as api from "./api.js";
@@ -104,6 +105,7 @@ export default function App() {
   const [guestRecoveryRequired, setGuestRecoveryRequired] = useState(false);
   const [guestRecoveryBusy, setGuestRecoveryBusy] = useState(false);
   const [guestRecoveryError, setGuestRecoveryError] = useState("");
+  const [guestRecoveryNotice, setGuestRecoveryNotice] = useState(false);
   const [accountSyncError, setAccountSyncError] = useState("");
   const [messages, setMessages] = useState([]);
   const [accountChatSessions, setAccountChatSessions] = useState({});
@@ -134,6 +136,7 @@ export default function App() {
   const historyLoadKeyRef = useRef("");
   const preferenceSaveQueueRef = useRef(Promise.resolve());
   const modeSyncRef = useRef({ active: false, userId: null });
+  const guestRecoveryAttemptedRef = useRef(false);
 
   useEffect(() => {
     if (authInitializing) return;
@@ -275,14 +278,16 @@ export default function App() {
     const expectedAccountId = user?.id || null;
     try {
       const nextDocuments = await api.listDocuments(expectedAccountId || undefined);
-      if (accountIdRef.current !== expectedAccountId) return;
+      if (accountIdRef.current !== expectedAccountId) return false;
       setDocuments(nextDocuments);
+      return true;
     } catch (error) {
       if (expectedAccountId && accountIdRef.current === expectedAccountId) {
         setAccountSyncError(
           error.message || "Account documents could not be synchronized.",
         );
       }
+      return false;
     }
   }, [user?.id]);
   useEffect(() => {
@@ -296,19 +301,45 @@ export default function App() {
     () => subscribeGuestSessionRecovery(setGuestRecoveryRequired),
     [],
   );
+  useEffect(
+    () => subscribeGuestSessionRecoveryNotice(setGuestRecoveryNotice),
+    [],
+  );
 
-  const recoverGuestDataSession = async () => {
+  const recoverGuestDataSession = useCallback(async () => {
+    guestRecoveryAttemptedRef.current = true;
     setGuestRecoveryBusy(true);
     setGuestRecoveryError("");
     try {
-      await recoverGuestSession();
-      await refresh();
+      const recovery = await recoverGuestSession();
+      setGuestRecoveryNotice(recovery.previous_session_unavailable !== false);
+      const refreshed = await refresh();
+      if (!refreshed) {
+        throw new Error(
+          "The new Guest session could not be verified. Browser-local data was not deleted.",
+        );
+      }
+      guestRecoveryAttemptedRef.current = false;
     } catch (error) {
       setGuestRecoveryError(error.message || "Guest session recovery failed.");
     } finally {
       setGuestRecoveryBusy(false);
     }
-  };
+  }, [refresh]);
+  useEffect(() => {
+    if (
+      !guestRecoveryRequired ||
+      (user && !guestModeOverride) ||
+      guestRecoveryAttemptedRef.current
+    ) return;
+    guestRecoveryAttemptedRef.current = true;
+    void recoverGuestDataSession();
+  }, [
+    guestModeOverride,
+    guestRecoveryRequired,
+    recoverGuestDataSession,
+    user,
+  ]);
   const retryAccountSynchronization = async () => {
     if (!user?.id) return;
     const expectedAccountId = user.id;
@@ -1042,40 +1073,39 @@ export default function App() {
           <AccountMenu />
         </header>
         <main className="content">
-          {user && (
+          {user && accountSyncError && (
             <div className="account-sync-notice" role="status">
-              Account mode is active. PDFs, chats, Agent conversations, Quiz, Coder,
-              and appearance settings use account-owned storage; ensure the documented
-              migrations and private Storage bucket have been applied. Guest browser
-              data remains unchanged.
-              {accountSyncError && (
-                <div role="alert">
-                  <p>{accountSyncError}</p>
-                  <button className="btn" type="button" onClick={retryAccountSynchronization}>
-                    Retry account synchronization
-                  </button>
-                </div>
-              )}
+              <div role="alert">
+                <p>{accountSyncError}</p>
+                <button className="btn" type="button" onClick={retryAccountSynchronization}>
+                  Retry account synchronization
+                </button>
+              </div>
             </div>
           )}
-          {guestRecoveryRequired && (!user || guestModeOverride) && (
-            <div className="account-sync-notice" role="alert">
+          {guestRecoveryNotice && (!user || guestModeOverride) && (
+            <div className="account-sync-notice" role="status">
               <p>
-                The server no longer recognizes this guest session. Starting a new
-                isolated session may make previous server-side PDFs and chat unavailable.
-                Browser-local data is not deleted.
+                The previous Guest session could not be restored. Its server-side PDFs,
+                document metadata, and chat may no longer be accessible. Browser-local
+                data was not deleted.
               </p>
+            </div>
+          )}
+          {guestRecoveryError && (!user || guestModeOverride) && (
+            <div className="account-sync-notice" role="alert">
+              <p>{guestRecoveryError}</p>
               <button
                 className="btn"
                 type="button"
                 disabled={guestRecoveryBusy}
-                onClick={recoverGuestDataSession}
+                onClick={() => {
+                  guestRecoveryAttemptedRef.current = false;
+                  void recoverGuestDataSession();
+                }}
               >
-                {guestRecoveryBusy ? "Recovering…" : "Start a new guest session"}
+                {guestRecoveryBusy ? "Recovering…" : "Retry guest session recovery"}
               </button>
-              {guestRecoveryError && (
-                <p className="err-text" role="alert">{guestRecoveryError}</p>
-              )}
             </div>
           )}
           {page === "chat" && (

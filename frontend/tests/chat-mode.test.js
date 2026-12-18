@@ -392,6 +392,39 @@ try {
   assert.equal(accountRequests[0].options.headers.Authorization, "Bearer account-token");
   assert.equal(accountRequests[0].options.headers.Cookie, undefined);
 
+  const accountChatPayload = {
+    document_id: "11111111-1111-4111-8111-111111111111",
+    question: "Summarize",
+    session_id: "22222222-2222-4222-8222-222222222222",
+    request_id: "33333333-3333-4333-8333-333333333333",
+  };
+  await accountApi.sendMessage("normal", accountChatPayload, "account-1");
+  assert.equal(accountRequests[1].url, "/api/account/chat");
+  assert.equal(accountRequests[1].options.credentials, "omit");
+  assert.equal(accountRequests[1].options.headers.Authorization, "Bearer account-token");
+  assert.equal(accountRequests[1].options.headers.Cookie, undefined);
+  assert.deepEqual(JSON.parse(accountRequests[1].options.body), accountChatPayload);
+
+  accountMode.setExplicitGuestMode(true);
+  const guestAfterAccountPayload = {
+    document_id: "guest-document",
+    question: "Summarize",
+    session_id: "guest-session",
+  };
+  await accountApi.sendMessage("normal", guestAfterAccountPayload);
+  assert.deepEqual(
+    accountRequests.slice(2).map(({ url }) => url),
+    ["/api/guest/session", "/api/chat"],
+  );
+  assert.equal(accountRequests[2].options.credentials, "include");
+  assert.equal(accountRequests[3].options.credentials, "include");
+  assert.equal(accountRequests[3].options.headers.Authorization, undefined);
+  assert.deepEqual(
+    JSON.parse(accountRequests[3].options.body),
+    guestAfterAccountPayload,
+  );
+  accountMode.setExplicitGuestMode(false);
+
   const uploadFile = new Blob(["pdf"], { type: "application/pdf" });
   Object.defineProperties(uploadFile, {
     name: { value: "document.pdf" },
@@ -404,10 +437,10 @@ try {
     "account-1",
   );
   assert.equal(uploaded.id, "document-1");
-  assert.equal(accountRequests[1].url, "/api/account/documents");
-  assert.equal(accountRequests[1].options.credentials, "omit");
-  assert.equal(accountRequests[1].options.headers.Authorization, "Bearer account-token");
-  assert.equal(accountRequests[1].options.headers.Cookie, undefined);
+  assert.equal(accountRequests[4].url, "/api/account/documents");
+  assert.equal(accountRequests[4].options.credentials, "omit");
+  assert.equal(accountRequests[4].options.headers.Authorization, "Bearer account-token");
+  assert.equal(accountRequests[4].options.headers.Cookie, undefined);
   assert.deepEqual(uploadProgress, [100]);
   globalThis.fetch = previousAccountFetch;
   delete globalThis.__testSupabaseClient;
