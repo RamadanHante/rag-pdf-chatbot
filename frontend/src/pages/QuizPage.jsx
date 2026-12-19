@@ -17,7 +17,9 @@ const STORAGE_WARNING =
 
 function quizOptionLabel(record) {
   const date = new Date(record.createdAt);
-  const timestamp = Number.isNaN(date.getTime()) ? "" : ` · ${date.toLocaleString()}`;
+  const timestamp = Number.isNaN(date.getTime())
+    ? ""
+    : ` · ${date.toLocaleString()}`;
   return `${record.title}${timestamp}`;
 }
 
@@ -34,6 +36,10 @@ export default function QuizPage({
   const [quizLoading, setQuizLoading] = useState(false);
   const [quizError, setQuizError] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
+  const [headerVisible, setHeaderVisible] = useState(true);
+
+  const pageRef = useRef(null);
+  const lastScrollTopRef = useRef(0);
   const quizzesRef = useRef([]);
   const loadingRef = useRef(false);
   const retryRequestRef = useRef(null);
@@ -42,6 +48,38 @@ export default function QuizPage({
   const replaceQuizzes = useCallback((records) => {
     quizzesRef.current = records;
     setQuizzes(records);
+  }, []);
+
+  // Detect scroll direction on the main page scroll container.
+  useEffect(() => {
+    const scrollContainer = pageRef.current?.closest(".content");
+    if (!scrollContainer) return;
+
+    lastScrollTopRef.current = scrollContainer.scrollTop;
+    setHeaderVisible(scrollContainer.scrollTop <= 8);
+
+    const handleScroll = () => {
+      const currentScrollTop = scrollContainer.scrollTop;
+      const previousScrollTop = lastScrollTopRef.current;
+
+      if (currentScrollTop <= 8) {
+        setHeaderVisible(true);
+      } else if (currentScrollTop > previousScrollTop + 2) {
+        setHeaderVisible(false);
+      } else if (currentScrollTop < previousScrollTop - 2) {
+        setHeaderVisible(true);
+      }
+
+      lastScrollTopRef.current = currentScrollTop;
+    };
+
+    scrollContainer.addEventListener("scroll", handleScroll, {
+      passive: true,
+    });
+
+    return () => {
+      scrollContainer.removeEventListener("scroll", handleScroll);
+    };
   }, []);
 
   useEffect(() => {
@@ -54,16 +92,21 @@ export default function QuizPage({
           loadQuizzes(accountId),
           loadActiveQuizId(accountId),
         ]);
+
         if (cancelled) return;
+
         const restoredQuizzes = Array.isArray(records) ? records : [];
         replaceQuizzes(restoredQuizzes);
+
         const restoredActiveId = restoredQuizzes.some(
           (record) => record.id === savedActiveId,
         )
           ? savedActiveId
           : restoredQuizzes[0]?.id || null;
+
         setActiveQuizId(restoredActiveId);
         setSettingsCollapsed(Boolean(restoredActiveId));
+
         if (restoredActiveId !== savedActiveId) {
           saveActiveQuizId(restoredActiveId, accountId).catch(() => {
             if (!cancelled) setStorageWarning(STORAGE_WARNING);
@@ -77,16 +120,19 @@ export default function QuizPage({
     };
 
     void restoreLibrary();
+
     return () => {
       cancelled = true;
       mountedRef.current = false;
     };
   }, [accountId, replaceQuizzes]);
 
-  const activeQuiz = quizzes.find((record) => record.id === activeQuizId) || null;
+  const activeQuiz =
+    quizzes.find((record) => record.id === activeQuizId) || null;
 
   const runQuiz = useCallback(async (request) => {
     if (loadingRef.current) return;
+
     if (
       request.payload.source === "selected_pdf" &&
       (!request.selectedDocumentId ||
@@ -102,12 +148,14 @@ export default function QuizPage({
     setQuizLoading(true);
     setQuizError("");
     setSettingsCollapsed(true);
+
     try {
       const quiz = await api.sendQuiz(
         request.payload,
         request.selectedDocumentId,
         accountId,
       );
+
       const record = createQuizRecord({
         quiz,
         topic: request.payload.topic,
@@ -118,6 +166,7 @@ export default function QuizPage({
       });
 
       let storageFailed = false;
+
       try {
         await saveQuiz(record, accountId);
         await saveActiveQuizId(record.id, accountId);
@@ -149,6 +198,7 @@ export default function QuizPage({
       payload.source === "selected_pdf" && activeDoc?.status === "ready"
         ? activeDoc.id
         : null;
+
     const request = { payload, selectedDocumentId, feedbackMode };
     retryRequestRef.current = request;
     void runQuiz(request);
@@ -164,23 +214,34 @@ export default function QuizPage({
     setActiveQuizId(id);
     setSettingsCollapsed(Boolean(id));
     setQuizError("");
-    saveActiveQuizId(id, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
+
+    saveActiveQuizId(id, accountId).catch(() => {
+      setStorageWarning(STORAGE_WARNING);
+    });
   };
 
   const startNewQuiz = () => {
     setActiveQuizId(null);
     setSettingsCollapsed(false);
     setQuizError("");
-    saveActiveQuizId(null, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
+
+    saveActiveQuizId(null, accountId).catch(() => {
+      setStorageWarning(STORAGE_WARNING);
+    });
   };
 
   const handleQuizStateChange = useCallback((id, state) => {
     const current = quizzesRef.current.find((record) => record.id === id);
     if (!current) return;
+
     const updated = updateQuizRecord(current, state);
+
     replaceQuizzes(
-      quizzesRef.current.map((record) => (record.id === id ? updated : record)),
+      quizzesRef.current.map((record) =>
+        record.id === id ? updated : record,
+      ),
     );
+
     saveQuiz(updated, accountId).catch(() => {
       if (mountedRef.current) setStorageWarning(STORAGE_WARNING);
     });
@@ -188,6 +249,7 @@ export default function QuizPage({
 
   const removeActiveQuiz = async () => {
     if (!activeQuiz) return;
+
     try {
       await deleteQuiz(activeQuiz.id, accountId);
     } catch {
@@ -195,23 +257,34 @@ export default function QuizPage({
       return;
     }
 
-    const remaining = quizzesRef.current.filter((record) => record.id !== activeQuiz.id);
+    const remaining = quizzesRef.current.filter(
+      (record) => record.id !== activeQuiz.id,
+    );
     const nextActiveId = remaining[0]?.id || null;
+
     replaceQuizzes(remaining);
     setActiveQuizId(nextActiveId);
     setSettingsCollapsed(Boolean(nextActiveId));
     setQuizError("");
-    saveActiveQuizId(nextActiveId, accountId).catch(() => setStorageWarning(STORAGE_WARNING));
+
+    saveActiveQuizId(nextActiveId, accountId).catch(() => {
+      setStorageWarning(STORAGE_WARNING);
+    });
   };
 
   return (
-    <div className="quiz-page">
-      <header className="quiz-page-header">
-        <div>
+    <div className="quiz-page" ref={pageRef}>
+      <header
+        className={`quiz-page-header${headerVisible ? "" : " quiz-page-header-hidden"}`}
+      >
+        <div className="quiz-page-heading">
           <span className="eyebrow">DocuMind</span>
           <h1>Quiz library</h1>
-          <p className="muted small">Generate quizzes and return to your saved progress any time.</p>
+          <p className="muted small">
+            Generate quizzes and return to your saved progress any time.
+          </p>
         </div>
+
         <div className="quiz-library-controls">
           <label className="quiz-library-select">
             Saved quizzes
@@ -223,13 +296,27 @@ export default function QuizPage({
             >
               <option value="">New quiz</option>
               {quizzes.map((record) => (
-                <option key={record.id} value={record.id}>{quizOptionLabel(record)}</option>
+                <option key={record.id} value={record.id}>
+                  {quizOptionLabel(record)}
+                </option>
               ))}
             </select>
           </label>
+
           <button className="btn" type="button" onClick={startNewQuiz}>
             New quiz
           </button>
+
+          <button
+            className="btn"
+            type="button"
+            aria-expanded={!settingsCollapsed}
+            aria-controls="quiz-page-generator"
+            onClick={() => setSettingsCollapsed((collapsed) => !collapsed)}
+          >
+            {settingsCollapsed ? "Quiz settings" : "Hide settings"}
+          </button>
+
           <button
             className="btn danger"
             type="button"
@@ -241,20 +328,13 @@ export default function QuizPage({
         </div>
       </header>
 
-      {storageWarning && <p className="quiz-storage-warning" role="status">{storageWarning}</p>}
+      {storageWarning && (
+        <p className="quiz-storage-warning" role="status">
+          {storageWarning}
+        </p>
+      )}
 
       <section className="quiz-page-workspace" aria-label="Quiz workspace">
-        <div className="quiz-page-settings-toggle">
-          <button
-            className="btn"
-            type="button"
-            aria-expanded={!settingsCollapsed}
-            aria-controls="quiz-page-generator"
-            onClick={() => setSettingsCollapsed((collapsed) => !collapsed)}
-          >
-            {settingsCollapsed ? "Quiz settings" : "Hide settings"}
-          </button>
-        </div>
         <div
           id="quiz-page-generator"
           className="quiz-generator-panel"
@@ -273,11 +353,17 @@ export default function QuizPage({
 
         <div className="messages quiz-page-messages" aria-live="polite">
           {libraryLoading && (
-            <div className="notice" role="status"><span className="spinner" /> Loading saved quizzes…</div>
+            <div className="notice" role="status">
+              <span className="spinner" /> Loading saved quizzes…
+            </div>
           )}
+
           {quizLoading && (
-            <div className="notice" role="status"><span className="spinner" /> Generating your quiz…</div>
+            <div className="notice" role="status">
+              <span className="spinner" /> Generating your quiz…
+            </div>
           )}
+
           {activeQuiz ? (
             <div className="quiz-message">
               <QuizCard
@@ -285,14 +371,18 @@ export default function QuizPage({
                 quiz={activeQuiz.quiz}
                 feedbackMode={activeQuiz.feedbackMode}
                 initialState={activeQuiz.state}
-                onStateChange={(state) => handleQuizStateChange(activeQuiz.id, state)}
+                onStateChange={(state) =>
+                  handleQuizStateChange(activeQuiz.id, state)
+                }
               />
             </div>
           ) : !libraryLoading && !quizLoading ? (
             <div className="quiz-empty">
               <div className="empty-mark">QUIZ</div>
               <h2>Start a new quiz</h2>
-              <p>Choose a topic or a ready PDF, then generate a quiz to begin.</p>
+              <p>
+                Choose a topic or a ready PDF, then generate a quiz to begin.
+              </p>
             </div>
           ) : null}
         </div>

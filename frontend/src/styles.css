@@ -163,7 +163,19 @@
 }
 
 * { box-sizing: border-box; }
-html, body, #root { height: 100%; margin: 0; }
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+html,
+body {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
 body {
   font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
   background: var(--bg);
@@ -2023,3 +2035,220 @@ code { background: var(--surface-3); border: 1px solid var(--border); border-rad
   .docbar .btn { max-width: 104px; }
   .bubble { max-width: calc(100% - 40px); }
 }
+
+
+
+
+
+/* =========================================
+   DocuMind UI refinements: Quiz and Chat
+   ========================================= */
+
+/* =========================================
+   QUIZ PAGE
+   ========================================= */
+
+.quiz-page {
+  gap: 8px;
+  padding-top: 9px;
+  padding-bottom: 9px;
+
+  /* Allow the main content container to scroll the whole Quiz page */
+  height: auto;
+  min-height: 100%;
+}
+
+/* Smart scroll-aware Quiz header */
+.quiz-page-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: var(--bg);
+
+  gap: 6px;
+  padding-top: 0;
+  padding-bottom: 3px;
+
+  transition: transform 180ms ease;
+  will-change: transform;
+}
+
+/* Hide on downward scroll */
+.quiz-page-header-hidden {
+  transform: translateY(calc(-100% - 12px));
+}
+
+.quiz-page-header h1 {
+  font-size: 19px;
+  line-height: 1.15;
+  margin: 0;
+}
+
+.quiz-page-header .eyebrow {
+  font-size: 10px;
+  line-height: 1;
+}
+
+.quiz-page-header p {
+  font-size: 11px;
+  line-height: 1.2;
+  margin: 2px 0 0;
+}
+
+.quiz-page-heading {
+  min-width: 0;
+}
+
+.quiz-library-controls {
+  align-items: flex-end;
+  gap: 5px;
+}
+
+.quiz-library-select {
+  gap: 2px;
+}
+
+.quiz-library-select select {
+  height: 29px;
+  min-height: 29px;
+}
+
+.quiz-library-controls .btn {
+  min-height: 29px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+/* Workspace expands with its content */
+.quiz-page-workspace {
+  flex: 0 0 auto;
+  min-height: 0;
+}
+
+.quiz-page .quiz-generator {
+  margin-top: 0;
+}
+
+/* Prevent a separate nested Quiz scroll area */
+.quiz-page .quiz-page-messages {
+  flex: 0 0 auto;
+  min-height: 180px;
+  overflow: visible;
+  contain: none;
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+
+
+/* =========================================
+   CHAT PAGE
+   ========================================= */
+
+/* Compact toolbar: further reduced by 30% */
+.chat .docbar {
+  min-height: 0;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  gap: 7px;
+}
+
+.chat .mode-selector button {
+  min-height: 24px;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.chat .docbar-context {
+  line-height: 1.2;
+}
+
+.chat .docbar select {
+  min-height: 28px;
+}
+
+/* Give conversation the available vertical space */
+.chat > .messages {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* Composer surrounding space */
+.chat > .composer {
+  flex-shrink: 0;
+  padding-top: 6px;
+  padding-bottom: 7px;
+}
+
+.chat .composer-hint {
+  margin-top: 4px;
+}
+
+/* Composer shrinks after sending */
+.chat > .composer.composer-collapsed {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.chat .composer-collapsed .composer-inner {
+  min-height: 46px;
+  padding: 5px 8px;
+}
+
+.chat .composer-collapsed textarea {
+  min-height: 34px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.chat .composer-collapsed .send-btn {
+  height: 36px;
+}
+
+
+/* =========================================
+   MOBILE ADJUSTMENTS
+   ========================================= */
+
+@media (max-width: 760px) {
+  .quiz-page {
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .quiz-page-header {
+    gap: 5px;
+  }
+
+  .quiz-library-controls {
+    gap: 4px;
+  }
+
+  .quiz-library-select {
+    flex-basis: 100%;
+  }
+
+  .chat .docbar {
+    padding-top: 3px;
+    padding-bottom: 3px;
+    gap: 5px;
+  }
+
+  .chat > .composer {
+    padding-top: 5px;
+    padding-bottom: 5px;
+  }
+
+  .chat .composer-collapsed .composer-inner {
+    min-height: 42px;
+  }
+
+  .chat .composer-collapsed textarea {
+    min-height: 30px;
+  }
+
+  .chat .composer-collapsed .send-btn {
+    height: 34px;
+  }
+}
+
+
