@@ -67,14 +67,10 @@ async function request(path, options = {}) {
       throw new Error("The signed-in account changed. Retry the request from the current account.");
     }
     if (accountSession) {
-      targetPath = accountPath(path);
-      const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
-      if (apiOrigin !== window.location.origin) {
-        throw new Error("Account requests require the configured same-origin API.");
-      }
-    } else {
-      await ensureGuestSession();
-    }
+  targetPath = accountPath(path);
+} else {
+  await ensureGuestSession();
+}
   }
 
   let res;
@@ -257,20 +253,7 @@ async function accountUploadKey(file) {
   }
 }
 
-export async function uploadDocument(file, onProgress, expectedAccountId) {
-  const accountSession = await activeAccountSession();
-  if (
-    expectedAccountId &&
-    (!accountSession || accountSession.user?.id !== expectedAccountId)
-  ) {
-    throw new Error("The signed-in account changed. Retry the upload from the current account.");
-  }
-  if (accountSession) {
-    const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
-    if (apiOrigin !== window.location.origin) {
-      throw new Error("Account requests require the configured same-origin API.");
-    }
-  } else {
+  if (!accountSession) {
     await ensureGuestSession();
   }
   const uploadKey = accountSession ? await accountUploadKey(file) : null;
