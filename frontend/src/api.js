@@ -1,4 +1,4 @@
-
+﻿
 import {
   ensureGuestSession,
   markGuestSessionUnavailable,
@@ -67,10 +67,10 @@ async function request(path, options = {}) {
       throw new Error("The signed-in account changed. Retry the request from the current account.");
     }
     if (accountSession) {
-  targetPath = accountPath(path);
-} else {
-  await ensureGuestSession();
-}
+      targetPath = accountPath(path);
+    } else {
+      await ensureGuestSession();
+    }
   }
 
   let res;
@@ -253,7 +253,16 @@ async function accountUploadKey(file) {
   }
 }
 
-  if (!accountSession) {
+export async function uploadDocument(file, onProgress, expectedAccountId) {
+  const accountSession = await activeAccountSession();
+  if (
+    expectedAccountId &&
+    (!accountSession || accountSession.user?.id !== expectedAccountId)
+  ) {
+    throw new Error("The signed-in account changed. Retry the upload from the current account.");
+  }
+  if (accountSession) {
+  } else {
     await ensureGuestSession();
   }
   const uploadKey = accountSession ? await accountUploadKey(file) : null;
