@@ -84,6 +84,21 @@ Before deploying account storage, review and apply these migrations in order thr
 
 They define the owner-scoped tables and RLS policies, durable PDF/chunk storage metadata, conversation and preference fields, and the private `account-pdfs` bucket with owner-folder policies. The migrations and Storage policies have **not** been applied or verified against a live Supabase project. Confirm both migrations complete successfully and verify authenticated-user Storage upload/download/delete and cross-account denial before enabling production account data. Never use a service-role key for ordinary user requests.
 
+## Scanned PDF OCR (English + Amharic)
+
+DocuMind first extracts selectable PDF text. It runs local Tesseract OCR only on pages where selectable text is missing or very short, so mixed PDFs keep their original text and scanned pages can still be indexed. OCR runs locally in the backend; PDF pages are not sent to an OCR service.
+
+Install the Tesseract OCR application and its `eng` and `amh` language data on the backend machine. Install the Python dependencies from `backend/requirements.txt` as usual. On Windows, if Tesseract is not on `PATH`, set `TESSERACT_CMD` in `backend/.env` to its executable path, commonly `C:\Program Files\Tesseract-OCR\tesseract.exe`. The defaults are `OCR_LANGUAGES=eng+amh` and `OCR_DPI=200`.
+
+Verify the installation from the same terminal used to start the backend:
+
+```powershell
+tesseract --version
+tesseract --list-langs
+```
+
+The language list must include both `eng` and `amh`. OCR quality depends on scan clarity, resolution, font, and page orientation.
+
 ## Configuration (`backend/.env`)
 
 | Variable | Purpose |

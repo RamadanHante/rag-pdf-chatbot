@@ -93,6 +93,9 @@ class Settings:
     CHUNK_OVERLAP: int = _int("CHUNK_OVERLAP", 200)
     TOP_K: int = _int("TOP_K", 5)
     MIN_CHARS_PER_PAGE: int = _int("MIN_CHARS_PER_PAGE", 30)  # scanned-PDF detection
+    OCR_LANGUAGES: str = os.environ.get("OCR_LANGUAGES", "eng+amh").strip() or "eng+amh"
+    OCR_DPI: int = max(120, min(_int("OCR_DPI", 200), 300))
+    TESSERACT_CMD: str = os.environ.get("TESSERACT_CMD", "").strip()
 
     # --- Files / storage ---
     MAX_UPLOAD_MB: int = _int("MAX_UPLOAD_MB", 25)
